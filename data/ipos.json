@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-11-29T11:26:23+00:00",
+ "generated": "2026-11-29T19:53:06+00:00",
  "ipos": [
   {
    "id": "FOODLINK",
@@ -80,6 +80,23 @@
    "subscriptionUpdated": "2026-11-23T19:00:00+05:30",
    "registrar": "Maashitla Securities Private Limited",
    "status": "closed"
+  },
+  {
+   "id": "SHREESIDHI",
+   "symbol": "SHREESIDHI",
+   "series": "SME",
+   "name": "Shree Siddhivinayak Greentech Industries Limited",
+   "type": "SME",
+   "open": "2026-11-25",
+   "close": "2026-11-27",
+   "listing": null,
+   "priceLow": 130.0,
+   "priceHigh": 142.0,
+   "issuePrice": null,
+   "status": "closed",
+   "lot": 1000,
+   "registrar": "Mas Services Limited",
+   "subscriptionUpdated": "2026-11-27T17:51:00+05:30"
   }
  ]
 }
