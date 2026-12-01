@@ -1,32 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-11-30T12:43:40+00:00",
+ "generated": "2026-12-01T00:40:56+00:00",
  "ipos": [
-  {
-   "id": "FOODLINK",
-   "symbol": "FOODLINK",
-   "series": "EQ",
-   "name": "Foodlink F&B Holdings (India) Limited",
-   "type": "Mainboard",
-   "open": "2026-11-26",
-   "close": "2026-11-30",
-   "priceLow": 181.0,
-   "priceHigh": 191.0,
-   "issueSizeShares": 10474048.0,
-   "lot": 78,
-   "subscription": {
-    "qib": 1.78,
-    "nii": 2.89,
-    "bhni": 2.73,
-    "shni": 3.22,
-    "retail": 7.1,
-    "total": 3.08
-   },
-   "subscriptionUpdated": "2026-11-30T18:12:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "AIRPRO",
    "symbol": "AIRPRO",
@@ -47,6 +22,25 @@
    "status": "open"
   },
   {
+   "id": "MATANGI",
+   "symbol": "MATANGI",
+   "series": "EQ",
+   "name": "Matangi Rubber Limited",
+   "type": "Mainboard",
+   "open": "2026-12-01",
+   "close": "2026-12-03",
+   "priceLow": 163.0,
+   "priceHigh": 172.0,
+   "issueSizeShares": 5093891.0,
+   "status": "open",
+   "lot": 87,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "Bigshare Services Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
    "id": "AJPACK",
    "symbol": "AJPACK",
    "series": "SME",
@@ -59,7 +53,7 @@
    "issueSizeShares": 2160000.0,
    "lot": 800,
    "registrar": "Mufg Intime India Private Limited",
-   "status": "upcoming"
+   "status": "open"
   },
   {
    "id": "WATRANA",
