@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-02T09:48:23+00:00",
+ "generated": "2026-12-02T11:41:46+00:00",
  "ipos": [
   {
    "id": "MATANGI",
@@ -15,14 +15,14 @@
    "issueSizeShares": 5093891.0,
    "lot": 87,
    "subscription": {
-    "qib": 10.56,
-    "nii": 45.81,
-    "bhni": 42.85,
-    "shni": 51.72,
-    "retail": 26.5,
-    "total": 26.08
+    "qib": 10.61,
+    "nii": 60.32,
+    "bhni": 57.58,
+    "shni": 65.8,
+    "retail": 30.51,
+    "total": 31.21
    },
-   "subscriptionUpdated": "2026-12-02T15:15:00+05:30",
+   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -42,7 +42,7 @@
    "subscription": {
     "total": 4.65
    },
-   "subscriptionUpdated": "2026-12-02T15:15:00+05:30",
+   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
    "registrar": "Mufg Intime India Private Limited",
    "status": "open"
   },
@@ -59,17 +59,17 @@
    "issueSizeShares": 18909900.0,
    "lot": 225,
    "subscription": {
-    "qib": 0.75,
-    "nii": 8.46,
-    "bhni": 6.93,
-    "shni": 11.51,
-    "retail": 8.16,
-    "total": 6.11
+    "qib": 0.77,
+    "nii": 13.05,
+    "bhni": 10.9,
+    "shni": 17.34,
+    "retail": 10.07,
+    "total": 8.06
    },
+   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-02T15:15:00+05:30"
+   "status": "open"
   },
   {
    "id": "SWARA",
@@ -84,18 +84,18 @@
    "issueSizeShares": 53381578.0,
    "lot": 135,
    "subscription": {
-    "qib": 0.41,
-    "nii": 0.02,
-    "bhni": 0.01,
-    "shni": 0.04,
-    "retail": 0.08,
-    "employee": 0.35,
-    "total": 0.16
+    "qib": 0.42,
+    "nii": 0.03,
+    "bhni": 0.02,
+    "shni": 0.05,
+    "retail": 0.09,
+    "employee": 0.42,
+    "total": 0.17
    },
+   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-02T15:15:00+05:30"
+   "status": "open"
   },
   {
    "id": "WATRANA",
