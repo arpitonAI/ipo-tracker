@@ -1,58 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-04T13:51:57+00:00",
+ "generated": "2026-12-04T20:06:12+00:00",
  "ipos": [
-  {
-   "id": "MONOMARK",
-   "symbol": "MONOMARK",
-   "series": "EQ",
-   "name": "Monomark Engineering (India) Limited",
-   "type": "Mainboard",
-   "open": "2026-12-02",
-   "close": "2026-12-04",
-   "priceLow": 60.0,
-   "priceHigh": 65.0,
-   "issueSizeShares": 18909900.0,
-   "lot": 225,
-   "subscription": {
-    "qib": 133.27,
-    "nii": 270.71,
-    "bhni": 274.43,
-    "shni": 263.26,
-    "retail": 87.35,
-    "total": 139.82
-   },
-   "subscriptionUpdated": "2026-12-04T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "SWARA",
-   "symbol": "SWARA",
-   "series": "EQ",
-   "name": "Swara Baby Products Limited",
-   "type": "Mainboard",
-   "open": "2026-12-02",
-   "close": "2026-12-04",
-   "priceLow": 105.0,
-   "priceHigh": 111.0,
-   "issueSizeShares": 53381578.0,
-   "lot": 135,
-   "subscription": {
-    "qib": 1.6,
-    "nii": 0.31,
-    "bhni": 0.32,
-    "shni": 0.29,
-    "retail": 0.28,
-    "employee": 1.77,
-    "total": 0.66
-   },
-   "subscriptionUpdated": "2026-12-04T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "ENCUBE",
    "symbol": "ENCUBE",
@@ -74,10 +23,10 @@
     "employee": 1.41,
     "total": 2.23
    },
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+   "status": "open"
   },
   {
    "id": "INTEGRIS",
@@ -90,10 +39,7 @@
    "priceLow": 450.0,
    "priceHigh": 473.0,
    "issueSizeShares": 13044572.0,
-   "status": "open",
    "lot": 31,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
    "subscription": {
     "qib": 0.0,
     "nii": 0.07,
@@ -102,7 +48,10 @@
     "retail": 0.31,
     "total": 0.08
    },
-   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30",
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "status": "open"
   },
   {
    "id": "TMCINDIA",
@@ -115,10 +64,7 @@
    "priceLow": 611.0,
    "priceHigh": 642.0,
    "issueSizeShares": 4969258.0,
-   "status": "open",
    "lot": 23,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "qib": 0.0,
     "nii": 0.11,
@@ -128,7 +74,10 @@
     "employee": 0.92,
     "total": 0.14
    },
-   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30",
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "TRAVELPLUS",
@@ -141,10 +90,7 @@
    "priceLow": 166.0,
    "priceHigh": 175.0,
    "issueSizeShares": 20826194.0,
-   "status": "open",
    "lot": 85,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "qib": 0.24,
     "nii": 0.01,
@@ -153,7 +99,10 @@
     "retail": 0.09,
     "total": 0.15
    },
-   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30",
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "SBTAPES",
@@ -166,13 +115,13 @@
    "priceLow": 114.0,
    "priceHigh": 114.0,
    "issueSizeShares": 1450800.0,
-   "status": "open",
    "lot": 1200,
-   "registrar": "Mas Services Limited",
-   "subscriptionUpdated": "2026-12-04T17:00:00+05:30",
    "subscription": {
     "total": 0.24
-   }
+   },
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30",
+   "registrar": "Mas Services Limited",
+   "status": "open"
   },
   {
    "id": "SFABTECH",
@@ -185,9 +134,9 @@
    "priceLow": 66.0,
    "priceHigh": 70.0,
    "issueSizeShares": 4134000.0,
-   "status": "upcoming",
    "lot": 2000,
-   "registrar": "Mufg Intime India Private Limited"
+   "registrar": "Mufg Intime India Private Limited",
+   "status": "upcoming"
   },
   {
    "id": "YOGIRAJ",
@@ -200,9 +149,9 @@
    "priceLow": 81.0,
    "priceHigh": 81.0,
    "issueSizeShares": 6510400.0,
-   "status": "upcoming",
    "lot": 1600,
-   "registrar": "Integrated Registry Management Services Private Limited"
+   "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "upcoming"
   },
   {
    "id": "WATRANA",
