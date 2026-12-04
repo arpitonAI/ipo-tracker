@@ -1,51 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-03T01:23:29+00:00",
+ "generated": "2026-12-04T13:51:57+00:00",
  "ipos": [
-  {
-   "id": "MATANGI",
-   "symbol": "MATANGI",
-   "series": "EQ",
-   "name": "Matangi Rubber Limited",
-   "type": "Mainboard",
-   "open": "2026-12-01",
-   "close": "2026-12-03",
-   "priceLow": 163.0,
-   "priceHigh": 172.0,
-   "issueSizeShares": 5093891.0,
-   "lot": 87,
-   "subscription": {
-    "qib": 10.61,
-    "nii": 60.32,
-    "bhni": 57.58,
-    "shni": 65.8,
-    "retail": 30.51,
-    "total": 31.21
-   },
-   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "AJPACK",
-   "symbol": "AJPACK",
-   "series": "SME",
-   "name": "A J Packaging Limited",
-   "type": "SME",
-   "open": "2026-12-01",
-   "close": "2026-12-03",
-   "priceLow": 175.0,
-   "priceHigh": 180.0,
-   "issueSizeShares": 2160000.0,
-   "lot": 800,
-   "subscription": {
-    "total": 4.65
-   },
-   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
-   "registrar": "Mufg Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "MONOMARK",
    "symbol": "MONOMARK",
@@ -59,14 +15,14 @@
    "issueSizeShares": 18909900.0,
    "lot": 225,
    "subscription": {
-    "qib": 0.77,
-    "nii": 13.05,
-    "bhni": 10.9,
-    "shni": 17.34,
-    "retail": 10.07,
-    "total": 8.06
+    "qib": 133.27,
+    "nii": 270.71,
+    "bhni": 274.43,
+    "shni": 263.26,
+    "retail": 87.35,
+    "total": 139.82
    },
-   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-04T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -84,15 +40,15 @@
    "issueSizeShares": 53381578.0,
    "lot": 135,
    "subscription": {
-    "qib": 0.42,
-    "nii": 0.03,
-    "bhni": 0.02,
-    "shni": 0.05,
-    "retail": 0.09,
-    "employee": 0.42,
-    "total": 0.17
+    "qib": 1.6,
+    "nii": 0.31,
+    "bhni": 0.32,
+    "shni": 0.29,
+    "retail": 0.28,
+    "employee": 1.77,
+    "total": 0.66
    },
-   "subscriptionUpdated": "2026-12-02T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-04T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -108,13 +64,145 @@
    "priceLow": 625.0,
    "priceHigh": 657.0,
    "issueSizeShares": 31747742.0,
-   "status": "open",
    "lot": 22,
+   "subscription": {
+    "qib": 1.4,
+    "nii": 5.4,
+    "bhni": 5.32,
+    "shni": 5.56,
+    "retail": 1.34,
+    "employee": 1.41,
+    "total": 2.23
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open",
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+  },
+  {
+   "id": "INTEGRIS",
+   "symbol": "INTEGRIS",
+   "series": "EQ",
+   "name": "Integris Medtech Limited",
+   "type": "Mainboard",
+   "open": "2026-12-04",
+   "close": "2026-12-08",
+   "priceLow": 450.0,
+   "priceHigh": 473.0,
+   "issueSizeShares": 13044572.0,
+   "status": "open",
+   "lot": 31,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "subscription": {
+    "qib": 0.0,
+    "nii": 0.07,
+    "bhni": 0.05,
+    "shni": 0.11,
+    "retail": 0.31,
+    "total": 0.08
+   },
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+  },
+  {
+   "id": "TMCINDIA",
+   "symbol": "TMCINDIA",
+   "series": "EQ",
+   "name": "TMC Transformers (India) Limited",
+   "type": "Mainboard",
+   "open": "2026-12-04",
+   "close": "2026-12-08",
+   "priceLow": 611.0,
+   "priceHigh": 642.0,
+   "issueSizeShares": 4969258.0,
+   "status": "open",
+   "lot": 23,
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "subscription": {
-    "total": 0.0
+    "qib": 0.0,
+    "nii": 0.11,
+    "bhni": 0.09,
+    "shni": 0.15,
+    "retail": 0.57,
+    "employee": 0.92,
+    "total": 0.14
+   },
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+  },
+  {
+   "id": "TRAVELPLUS",
+   "symbol": "TRAVELPLUS",
+   "series": "EQ",
+   "name": "Travelstack Tech Limited",
+   "type": "Mainboard",
+   "open": "2026-12-04",
+   "close": "2026-12-08",
+   "priceLow": 166.0,
+   "priceHigh": 175.0,
+   "issueSizeShares": 20826194.0,
+   "status": "open",
+   "lot": 85,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "qib": 0.24,
+    "nii": 0.01,
+    "bhni": 0.0,
+    "shni": 0.01,
+    "retail": 0.09,
+    "total": 0.15
+   },
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30"
+  },
+  {
+   "id": "SBTAPES",
+   "symbol": "SBTAPES",
+   "series": "SME",
+   "name": "Shree Balajee Tapes and Packaging Limited",
+   "type": "SME",
+   "open": "2026-12-04",
+   "close": "2026-12-08",
+   "priceLow": 114.0,
+   "priceHigh": 114.0,
+   "issueSizeShares": 1450800.0,
+   "status": "open",
+   "lot": 1200,
+   "registrar": "Mas Services Limited",
+   "subscriptionUpdated": "2026-12-04T17:00:00+05:30",
+   "subscription": {
+    "total": 0.24
    }
+  },
+  {
+   "id": "SFABTECH",
+   "symbol": "SFABTECH",
+   "series": "SME",
+   "name": "Shreyas Fabtech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "priceLow": 66.0,
+   "priceHigh": 70.0,
+   "issueSizeShares": 4134000.0,
+   "status": "upcoming",
+   "lot": 2000,
+   "registrar": "Mufg Intime India Private Limited"
+  },
+  {
+   "id": "YOGIRAJ",
+   "symbol": "YOGIRAJ",
+   "series": "SME",
+   "name": "Yogiraj Powertech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "priceLow": 81.0,
+   "priceHigh": 81.0,
+   "issueSizeShares": 6510400.0,
+   "status": "upcoming",
+   "lot": 1600,
+   "registrar": "Integrated Registry Management Services Private Limited"
   },
   {
    "id": "WATRANA",
@@ -161,16 +249,36 @@
    "type": "SME",
    "open": "2026-11-27",
    "close": "2026-12-01",
-   "listing": null,
+   "listing": "2026-12-04",
    "priceLow": 99.0,
    "priceHigh": 99.0,
-   "issuePrice": null,
+   "issuePrice": 99.0,
    "lot": 1200,
    "subscription": {
     "total": 0.08
    },
    "subscriptionUpdated": "2026-12-01T18:42:00+05:30",
    "registrar": "MUFG Intime India Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "AJPACK",
+   "symbol": "AJPACK",
+   "series": "SME",
+   "name": "A J Packaging Limited",
+   "type": "SME",
+   "open": "2026-12-01",
+   "close": "2026-12-03",
+   "listing": null,
+   "priceLow": 175.0,
+   "priceHigh": 180.0,
+   "issuePrice": null,
+   "lot": 800,
+   "subscription": {
+    "total": 4.65
+   },
+   "subscriptionUpdated": "2026-12-03T18:57:00+05:30",
+   "registrar": "Mufg Intime India Private Limited",
    "status": "closed"
   }
  ]
