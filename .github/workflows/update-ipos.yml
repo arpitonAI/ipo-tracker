@@ -17,10 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
-      - run: python scripts/fetch_ipos.py
+      - name: Fetch IPO data (keeps last good data if NSE blocks us briefly)
+        run: python scripts/fetch_ipos.py
       - name: Commit if changed
         run: |
           git config user.name "ipo-data-bot"
@@ -28,4 +29,8 @@ jobs:
           git add data/ipos.json
           if git diff --cached --quiet; then echo "no change"; exit 0; fi
           git commit -m "Update IPO data $(date -u +%FT%TZ)"
-          git pull --rebase -q && git push
+          for i in 1 2 3 4; do
+            git pull --rebase -q && git push && exit 0
+            echo "push attempt $i failed, retrying"; sleep $((i * 10))
+          done
+          exit 1

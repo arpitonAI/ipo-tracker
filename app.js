@@ -7,7 +7,7 @@ const $=s=>document.querySelector(s),id=()=>Date.now().toString(36)+Math.random(
 const inr=n=>'₹'+Math.round(+n||0).toLocaleString('en-IN');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fd=d=>d?new Date(d+'T00:00').toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'2-digit'}):'—';
-const today=()=>new Date().toISOString().slice(0,10);
+const today=()=>new Date(Date.now()+19800000).toISOString().slice(0,10); // IST date, same as the NSE feed (UTC was a day behind until 5:30 AM)
 const CATS=['Retail','sHNI','bHNI','Employee','Shareholder','Policyholder'],MAND=['Pending','Accepted','Rejected'],ALLOT=['Awaiting','Allotted','Not allotted'];
 const acc=i=>db.accounts.find(a=>a.id===i)||{name:'(deleted)'},ipo=i=>db.ipos.find(a=>a.id===i)||{name:'(deleted)',lot:0,hi:0};
 const amt=a=>lotAmt(ipo(a.ipo),a.cat,a.lots);

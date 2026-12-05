@@ -6,16 +6,30 @@ from datetime import datetime, timedelta, timezone
 IST = timezone(timedelta(hours=5, minutes=30))
 OUT = os.path.join(os.path.dirname(__file__), '..', 'data', 'ipos.json')
 UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36'
-cj = http.cookiejar.CookieJar()
-op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+HOME = '/market-data/all-upcoming-issues-ipo'
+op = None
+def session():
+    """Fresh cookie jar + NSE home-page warm-up (NSE rejects API calls without its session cookies)."""
+    global op
+    op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    r = urllib.request.Request('https://www.nseindia.com' + HOME, headers={'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,*/*', 'Accept-Language': 'en-US,en;q=0.9'})
+    with op.open(r, timeout=25) as f: f.read()
+    time.sleep(1.5)
 def get(path):
-    r = urllib.request.Request('https://www.nseindia.com' + path, headers={'User-Agent': UA, 'Accept': 'application/json,text/html,*/*', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://www.nseindia.com/market-data/all-upcoming-issues-ipo'})
-    for i in range(3):
+    err = None
+    for i in range(4):
         try:
+            if op is None: session()
+            r = urllib.request.Request('https://www.nseindia.com' + path, headers={'User-Agent': UA, 'Accept': 'application/json,text/html,*/*', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://www.nseindia.com' + HOME})
             with op.open(r, timeout=25) as f: return f.read().decode('utf-8', 'replace')
         except Exception as e:
-            err = e; time.sleep(2 + i * 3)
+            err = e; print(f'fetch {path} attempt {i+1} failed: {e}', file=sys.stderr)
+            op_reset()  # 403/429/timeouts are usually a rejected session: start a new one next time
+            time.sleep(5 + i * 10)
     raise err
+def op_reset():
+    global op
+    op = None
 def jget(path):
     t = get(path); time.sleep(1.2); return json.loads(t)
 def d(s):
@@ -51,7 +65,6 @@ def main():
     old = {}
     try: old = {x['id']: x for x in json.load(open(OUT))['ipos']}
     except Exception: pass
-    get('/market-data/all-upcoming-issues-ipo'); time.sleep(1.5)  # cookie warm-up
     today = datetime.now(IST).date()
     items = {}
     for path in ('/api/ipo-current-issue', '/api/all-upcoming-issues?category=ipo'):
@@ -87,8 +100,27 @@ def main():
             it['subscription'] = dict(it.get('subscription') or {}, total=round(tt, 2))
     out = {'source': 'NSE India public IPO pages (nseindia.com)', 'generated': datetime.now(timezone.utc).isoformat(timespec='seconds'),
            'ipos': sorted(items.values(), key=lambda x: (x['status'] != 'open', x['status'] != 'upcoming', x['close'] or ''))}
-    if not items: sys.exit('no IPOs fetched; keeping old file')
+    if not items: raise RuntimeError('no IPOs fetched')
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    json.dump(out, open(OUT, 'w'), indent=1)
+    tmp = OUT + '.tmp'
+    json.dump(out, open(tmp, 'w'), indent=1); os.replace(tmp, OUT)  # atomic: never leave a half-written file
     print(len(items), 'IPOs written')
-main()
+STALE_HOURS = 12
+def run():
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:
+        # NSE sometimes blocks GitHub's runner IPs for a few minutes. Keep the last good data/ipos.json untouched.
+        # Only fail the job (=> GitHub email) when the data has gone stale, i.e. the problem is not transient.
+        try:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(json.load(open(OUT))['generated'])
+        except Exception:
+            age = None
+        if age is not None and age < timedelta(hours=STALE_HOURS):
+            print(f'::warning::NSE fetch failed ({e}); kept previous data ({age.total_seconds()/3600:.1f}h old)')
+            return
+        print(f'::error::NSE fetch failed ({e}); data is {"missing" if age is None else f"{age.total_seconds()/3600:.1f}h old"}')
+        sys.exit(1)
+run()
