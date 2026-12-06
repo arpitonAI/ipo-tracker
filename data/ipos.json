@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-06T11:20:33+00:00",
+ "generated": "2026-12-06T19:50:18+00:00",
  "ipos": [
   {
    "id": "ENCUBE",
@@ -124,6 +124,25 @@
    "status": "open"
   },
   {
+   "id": "GUJVICTORY",
+   "symbol": "GUJVICTORY",
+   "series": "EQ",
+   "name": "Gujarat Victory Forgings Limited",
+   "type": "Mainboard",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "priceLow": 142.0,
+   "priceHigh": 152.0,
+   "issueSizeShares": 12950000.0,
+   "status": "open",
+   "lot": 98,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
    "id": "SFABTECH",
    "symbol": "SFABTECH",
    "series": "SME",
@@ -136,7 +155,7 @@
    "issueSizeShares": 4134000.0,
    "lot": 2000,
    "registrar": "Mufg Intime India Private Limited",
-   "status": "upcoming"
+   "status": "open"
   },
   {
    "id": "YOGIRAJ",
@@ -151,7 +170,7 @@
    "issueSizeShares": 6510400.0,
    "lot": 1600,
    "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "upcoming"
+   "status": "open"
   },
   {
    "id": "WATRANA",
