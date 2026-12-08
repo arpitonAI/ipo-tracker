@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-08T02:53:10+00:00",
+ "generated": "2026-12-08T13:50:37+00:00",
  "ipos": [
   {
    "id": "INTEGRIS",
@@ -15,14 +15,14 @@
    "issueSizeShares": 13044572.0,
    "lot": 31,
    "subscription": {
-    "qib": 0.01,
-    "nii": 0.29,
-    "bhni": 0.25,
-    "shni": 0.36,
-    "retail": 0.76,
-    "total": 0.22
+    "qib": 1.53,
+    "nii": 2.78,
+    "bhni": 2.65,
+    "shni": 3.04,
+    "retail": 1.95,
+    "total": 1.95
    },
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -40,15 +40,15 @@
    "issueSizeShares": 4969258.0,
    "lot": 23,
    "subscription": {
-    "qib": 0.0,
-    "nii": 0.66,
-    "bhni": 0.57,
-    "shni": 0.84,
-    "retail": 1.82,
-    "employee": 1.59,
-    "total": 0.52
+    "qib": 1.88,
+    "nii": 5.07,
+    "bhni": 5.29,
+    "shni": 4.63,
+    "retail": 5.05,
+    "employee": 2.37,
+    "total": 3.32
    },
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -66,14 +66,14 @@
    "issueSizeShares": 20826194.0,
    "lot": 85,
    "subscription": {
-    "qib": 0.39,
-    "nii": 0.02,
-    "bhni": 0.01,
-    "shni": 0.04,
-    "retail": 0.24,
-    "total": 0.26
+    "qib": 1.42,
+    "nii": 0.12,
+    "bhni": 0.09,
+    "shni": 0.17,
+    "retail": 0.82,
+    "total": 0.96
    },
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -93,7 +93,7 @@
    "subscription": {
     "total": 0.24
    },
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
    "registrar": "Mas Services Limited",
    "status": "open"
   },
@@ -110,14 +110,14 @@
    "issueSizeShares": 12950000.0,
    "lot": 98,
    "subscription": {
-    "qib": 0.72,
-    "nii": 1.06,
-    "bhni": 1.14,
-    "shni": 0.91,
-    "retail": 0.49,
-    "total": 0.68
+    "qib": 0.74,
+    "nii": 2.41,
+    "bhni": 2.78,
+    "shni": 1.68,
+    "retail": 1.04,
+    "total": 1.25
    },
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-08T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -137,7 +137,7 @@
    "subscription": {
     "total": 2.01
    },
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-08T17:03:00+05:30",
    "registrar": "Mufg Intime India Private Limited",
    "status": "open"
   },
@@ -156,7 +156,7 @@
    "subscription": {
     "total": 0.04
    },
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-08T17:03:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "open"
   },
@@ -173,11 +173,18 @@
    "issueSizeShares": 4513200.0,
    "lot": 60,
    "subscription": {
-    "total": 0.0
+    "qib": 1.52,
+    "nii": 1.53,
+    "bhni": 1.44,
+    "shni": 1.71,
+    "retail": 1.04,
+    "employee": 1.21,
+    "total": 1.28
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFIN Technologies Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-08T17:03:00+05:30"
   },
   {
    "id": "MILEGEARS",
@@ -192,11 +199,17 @@
    "issueSizeShares": 32345969.0,
    "lot": 67,
    "subscription": {
-    "total": 0.0
+    "qib": 0.51,
+    "nii": 0.0,
+    "bhni": 0.0,
+    "shni": 0.01,
+    "retail": 0.04,
+    "total": 0.16
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-08T17:03:00+05:30"
   },
   {
    "id": "ACOL",
@@ -208,7 +221,7 @@
    "close": "2026-12-11",
    "priceLow": 101.0,
    "priceHigh": 106.0,
-   "issueSizeShares": 5196000.0,
+   "issueSizeShares": 4604400.0,
    "lot": 1200,
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "upcoming"
@@ -224,7 +237,7 @@
    "listing": "2026-12-02",
    "priceLow": 130.0,
    "priceHigh": 142.0,
-   "issuePrice": 245.0,
+   "issuePrice": 142.0,
    "lot": 1000,
    "subscriptionUpdated": "2026-11-27T17:51:00+05:30",
    "registrar": "Mas Services Limited",
@@ -241,7 +254,7 @@
    "listing": "2026-12-04",
    "priceLow": 99.0,
    "priceHigh": 99.0,
-   "issuePrice": 142.0,
+   "issuePrice": 99.0,
    "lot": 1200,
    "subscription": {
     "total": 0.08
