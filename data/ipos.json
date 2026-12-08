@@ -1,33 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-07T12:28:34+00:00",
+ "generated": "2026-12-08T00:59:52+00:00",
  "ipos": [
-  {
-   "id": "ENCUBE",
-   "symbol": "ENCUBE",
-   "series": "EQ",
-   "name": "Encube Ethicals Limited",
-   "type": "Mainboard",
-   "open": "2026-12-03",
-   "close": "2026-12-07",
-   "priceLow": 625.0,
-   "priceHigh": 657.0,
-   "issueSizeShares": 31747742.0,
-   "lot": 22,
-   "subscription": {
-    "qib": 226.36,
-    "nii": 62.93,
-    "bhni": 73.84,
-    "shni": 41.11,
-    "retail": 7.88,
-    "employee": 5.86,
-    "total": 81.76
-   },
-   "subscriptionUpdated": "2026-12-07T17:54:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "INTEGRIS",
    "symbol": "INTEGRIS",
@@ -143,10 +117,10 @@
     "retail": 0.49,
     "total": 0.68
    },
+   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30"
+   "status": "open"
   },
   {
    "id": "SFABTECH",
@@ -160,12 +134,12 @@
    "priceHigh": 70.0,
    "issueSizeShares": 4134000.0,
    "lot": 2000,
-   "registrar": "Mufg Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
    "subscription": {
     "total": 2.01
-   }
+   },
+   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "registrar": "Mufg Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "YOGIRAJ",
@@ -179,11 +153,49 @@
    "priceHigh": 81.0,
    "issueSizeShares": 6510400.0,
    "lot": 1600,
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
    "subscription": {
     "total": 0.04
+   },
+   "subscriptionUpdated": "2026-12-07T17:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "open"
+  },
+  {
+   "id": "MEHTAHITEC",
+   "symbol": "MEHTAHITEC",
+   "series": "EQ",
+   "name": "Mehta Hitech Industries Limited",
+   "type": "Mainboard",
+   "open": "2026-12-08",
+   "close": "2026-12-10",
+   "priceLow": 225.0,
+   "priceHigh": 240.0,
+   "issueSizeShares": 4513200.0,
+   "status": "open",
+   "lot": 60,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFIN Technologies Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
+   "id": "MILEGEARS",
+   "symbol": "MILEGEARS",
+   "series": "EQ",
+   "name": "Milestone Gears Limited",
+   "type": "Mainboard",
+   "open": "2026-12-08",
+   "close": "2026-12-10",
+   "priceLow": 211.0,
+   "priceHigh": 222.0,
+   "issueSizeShares": 32345969.0,
+   "status": "open",
+   "lot": 67,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "subscription": {
+    "total": 0.0
    }
   },
   {
@@ -197,29 +209,9 @@
    "priceLow": 101.0,
    "priceHigh": 106.0,
    "issueSizeShares": 5196000.0,
-   "status": "upcoming",
    "lot": 1200,
-   "registrar": "Integrated Registry Management Services Private Limited"
-  },
-  {
-   "id": "WATRANA",
-   "symbol": "WATRANA",
-   "series": "SME",
-   "name": "Watrana Rentals Limited",
-   "type": "SME",
-   "open": "2026-11-19",
-   "close": "2026-11-23",
-   "listing": "2026-11-27",
-   "priceLow": 232.0,
-   "priceHigh": 245.0,
-   "issuePrice": 94.0,
-   "lot": 600,
-   "subscription": {
-    "total": 3.14
-   },
-   "subscriptionUpdated": "2026-11-23T19:00:00+05:30",
-   "registrar": "Maashitla Securities Private Limited",
-   "status": "closed"
+   "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "upcoming"
   },
   {
    "id": "SHREESIDHI",
@@ -266,10 +258,10 @@
    "type": "SME",
    "open": "2026-12-01",
    "close": "2026-12-03",
-   "listing": null,
+   "listing": "2026-12-08",
    "priceLow": 175.0,
    "priceHigh": 180.0,
-   "issuePrice": 191.0,
+   "issuePrice": 180.0,
    "lot": 800,
    "subscription": {
     "total": 4.65
