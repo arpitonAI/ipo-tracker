@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-08T00:59:52+00:00",
+ "generated": "2026-12-08T02:53:10+00:00",
  "ipos": [
   {
    "id": "INTEGRIS",
@@ -171,13 +171,13 @@
    "priceLow": 225.0,
    "priceHigh": 240.0,
    "issueSizeShares": 4513200.0,
-   "status": "open",
    "lot": 60,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFIN Technologies Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFIN Technologies Limited",
+   "status": "open"
   },
   {
    "id": "MILEGEARS",
@@ -190,13 +190,13 @@
    "priceLow": 211.0,
    "priceHigh": 222.0,
    "issueSizeShares": 32345969.0,
-   "status": "open",
    "lot": 67,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "status": "open"
   },
   {
    "id": "ACOL",
