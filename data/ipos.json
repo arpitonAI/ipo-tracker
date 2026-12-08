@@ -1,102 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-08T13:50:37+00:00",
+ "generated": "2026-12-08T22:49:54+00:00",
  "ipos": [
-  {
-   "id": "INTEGRIS",
-   "symbol": "INTEGRIS",
-   "series": "EQ",
-   "name": "Integris Medtech Limited",
-   "type": "Mainboard",
-   "open": "2026-12-04",
-   "close": "2026-12-08",
-   "priceLow": 450.0,
-   "priceHigh": 473.0,
-   "issueSizeShares": 13044572.0,
-   "lot": 31,
-   "subscription": {
-    "qib": 1.53,
-    "nii": 2.78,
-    "bhni": 2.65,
-    "shni": 3.04,
-    "retail": 1.95,
-    "total": 1.95
-   },
-   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
-   "status": "open"
-  },
-  {
-   "id": "TMCINDIA",
-   "symbol": "TMCINDIA",
-   "series": "EQ",
-   "name": "TMC Transformers (India) Limited",
-   "type": "Mainboard",
-   "open": "2026-12-04",
-   "close": "2026-12-08",
-   "priceLow": 611.0,
-   "priceHigh": 642.0,
-   "issueSizeShares": 4969258.0,
-   "lot": 23,
-   "subscription": {
-    "qib": 1.88,
-    "nii": 5.07,
-    "bhni": 5.29,
-    "shni": 4.63,
-    "retail": 5.05,
-    "employee": 2.37,
-    "total": 3.32
-   },
-   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "TRAVELPLUS",
-   "symbol": "TRAVELPLUS",
-   "series": "EQ",
-   "name": "Travelstack Tech Limited",
-   "type": "Mainboard",
-   "open": "2026-12-04",
-   "close": "2026-12-08",
-   "priceLow": 166.0,
-   "priceHigh": 175.0,
-   "issueSizeShares": 20826194.0,
-   "lot": 85,
-   "subscription": {
-    "qib": 1.42,
-    "nii": 0.12,
-    "bhni": 0.09,
-    "shni": 0.17,
-    "retail": 0.82,
-    "total": 0.96
-   },
-   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "SBTAPES",
-   "symbol": "SBTAPES",
-   "series": "SME",
-   "name": "Shree Balajee Tapes and Packaging Limited",
-   "type": "SME",
-   "open": "2026-12-04",
-   "close": "2026-12-08",
-   "priceLow": 114.0,
-   "priceHigh": 114.0,
-   "issueSizeShares": 1450800.0,
-   "lot": 1200,
-   "subscription": {
-    "total": 0.24
-   },
-   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
-   "registrar": "Mas Services Limited",
-   "status": "open"
-  },
   {
    "id": "GUJVICTORY",
    "symbol": "GUJVICTORY",
@@ -181,10 +86,10 @@
     "employee": 1.21,
     "total": 1.28
    },
+   "subscriptionUpdated": "2026-12-08T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFIN Technologies Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-08T17:03:00+05:30"
+   "status": "open"
   },
   {
    "id": "MILEGEARS",
@@ -206,10 +111,48 @@
     "retail": 0.04,
     "total": 0.16
    },
+   "subscriptionUpdated": "2026-12-08T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
+   "status": "open"
+  },
+  {
+   "id": "INCRDFIN",
+   "symbol": "INCRDFIN",
+   "series": "EQ",
+   "name": "InCred Holdings Limited",
+   "type": "Mainboard",
+   "open": "2026-12-09",
+   "close": "2026-12-11",
+   "priceLow": 123.0,
+   "priceHigh": 130.0,
+   "issueSizeShares": 82101740.0,
    "status": "open",
-   "subscriptionUpdated": "2026-12-08T17:03:00+05:30"
+   "lot": 115,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
+   "id": "VERITASFIN",
+   "symbol": "VERITASFIN",
+   "series": "EQ",
+   "name": "Veritas Finance Limited",
+   "type": "Mainboard",
+   "open": "2026-12-09",
+   "close": "2026-12-11",
+   "priceLow": 333.0,
+   "priceHigh": 351.0,
+   "issueSizeShares": 24443185.0,
+   "status": "open",
+   "lot": 42,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "subscription": {
+    "total": 0.0
+   }
   },
   {
    "id": "ACOL",
@@ -224,7 +167,7 @@
    "issueSizeShares": 4604400.0,
    "lot": 1200,
    "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "upcoming"
+   "status": "open"
   },
   {
    "id": "SHREESIDHI",
@@ -281,6 +224,26 @@
    },
    "subscriptionUpdated": "2026-12-03T18:57:00+05:30",
    "registrar": "Mufg Intime India Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "SBTAPES",
+   "symbol": "SBTAPES",
+   "series": "SME",
+   "name": "Shree Balajee Tapes and Packaging Limited",
+   "type": "SME",
+   "open": "2026-12-04",
+   "close": "2026-12-08",
+   "listing": null,
+   "priceLow": 114.0,
+   "priceHigh": 114.0,
+   "issuePrice": null,
+   "lot": 1200,
+   "subscription": {
+    "total": 0.24
+   },
+   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
+   "registrar": "Mas Services Limited",
    "status": "closed"
   }
  ]
