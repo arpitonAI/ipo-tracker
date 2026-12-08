@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-08T22:49:54+00:00",
+ "generated": "2026-12-08T23:59:31+00:00",
  "ipos": [
   {
    "id": "GUJVICTORY",
@@ -127,13 +127,13 @@
    "priceLow": 123.0,
    "priceHigh": 130.0,
    "issueSizeShares": 82101740.0,
-   "status": "open",
    "lot": 115,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "VERITASFIN",
@@ -146,13 +146,13 @@
    "priceLow": 333.0,
    "priceHigh": 351.0,
    "issueSizeShares": 24443185.0,
-   "status": "open",
    "lot": 42,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "status": "open"
   },
   {
    "id": "ACOL",
