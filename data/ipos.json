@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-09T11:04:05+00:00",
+ "generated": "2026-12-09T15:48:41+00:00",
  "ipos": [
   {
    "id": "GUJVICTORY",
@@ -16,13 +16,13 @@
    "lot": 98,
    "subscription": {
     "qib": 1.45,
-    "nii": 5.89,
+    "nii": 5.9,
     "bhni": 6.41,
-    "shni": 4.85,
-    "retail": 2.54,
-    "total": 2.94
+    "shni": 4.89,
+    "retail": 2.61,
+    "total": 2.98
    },
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30",
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -42,7 +42,7 @@
    "subscription": {
     "total": 2.01
    },
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30",
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Mufg Intime India Private Limited",
    "status": "open"
   },
@@ -61,7 +61,7 @@
    "subscription": {
     "total": 0.04
    },
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30",
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "open"
   },
@@ -78,15 +78,15 @@
    "issueSizeShares": 4513200.0,
    "lot": 60,
    "subscription": {
-    "qib": 1.55,
-    "nii": 12.55,
-    "bhni": 12.42,
-    "shni": 12.82,
-    "retail": 4.75,
-    "employee": 2.26,
-    "total": 5.42
+    "qib": 1.58,
+    "nii": 13.67,
+    "bhni": 13.72,
+    "shni": 13.57,
+    "retail": 4.94,
+    "employee": 2.29,
+    "total": 5.75
    },
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30",
+   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFIN Technologies Limited",
    "status": "open"
@@ -106,12 +106,12 @@
    "subscription": {
     "qib": 0.51,
     "nii": 0.03,
-    "bhni": 0.01,
+    "bhni": 0.02,
     "shni": 0.05,
     "retail": 0.1,
     "total": 0.2
    },
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30",
+   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -137,10 +137,10 @@
     "employee": 0.13,
     "total": 0.5
    },
+   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30"
+   "status": "open"
   },
   {
    "id": "VERITASFIN",
@@ -157,15 +157,15 @@
    "subscription": {
     "qib": 0.12,
     "nii": 0.01,
-    "bhni": 0.0,
+    "bhni": 0.01,
     "shni": 0.02,
     "retail": 0.03,
     "total": 0.05
    },
+   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30"
+   "status": "open"
   },
   {
    "id": "ACOL",
@@ -179,12 +179,12 @@
    "priceHigh": 106.0,
    "issueSizeShares": 4604400.0,
    "lot": 1200,
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-09T16:30:00+05:30",
    "subscription": {
     "total": 0.38
-   }
+   },
+   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "open"
   },
   {
    "id": "SHREESIDHI",
