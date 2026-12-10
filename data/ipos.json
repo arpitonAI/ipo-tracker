@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-10T01:59:11+00:00",
+ "generated": "2026-12-10T04:00:43+00:00",
  "ipos": [
   {
    "id": "MEHTAHITEC",
@@ -134,13 +134,13 @@
    "priceLow": 170.0,
    "priceHigh": 179.0,
    "issueSizeShares": 56524311.0,
-   "status": "open",
    "lot": 83,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "LALBABA",
@@ -153,13 +153,13 @@
    "priceLow": 400.0,
    "priceHigh": 422.0,
    "issueSizeShares": 16922502.0,
-   "status": "open",
    "lot": 35,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "SHREESIDHI",
