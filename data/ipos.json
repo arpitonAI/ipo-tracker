@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-10T04:00:43+00:00",
+ "generated": "2026-12-10T17:33:18+00:00",
  "ipos": [
   {
    "id": "MEHTAHITEC",
@@ -15,15 +15,15 @@
    "issueSizeShares": 4513200.0,
    "lot": 60,
    "subscription": {
-    "qib": 1.58,
-    "nii": 13.67,
-    "bhni": 13.72,
-    "shni": 13.57,
-    "retail": 4.94,
-    "employee": 2.29,
-    "total": 5.75
+    "qib": 65.14,
+    "nii": 227.9,
+    "bhni": 270.35,
+    "shni": 142.98,
+    "retail": 35.21,
+    "employee": 5.4,
+    "total": 82.93
    },
-   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-10T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFIN Technologies Limited",
    "status": "open"
@@ -41,14 +41,14 @@
    "issueSizeShares": 32345969.0,
    "lot": 67,
    "subscription": {
-    "qib": 0.51,
-    "nii": 0.03,
-    "bhni": 0.02,
-    "shni": 0.05,
-    "retail": 0.1,
-    "total": 0.2
+    "qib": 2.72,
+    "nii": 0.29,
+    "bhni": 0.21,
+    "shni": 0.45,
+    "retail": 0.33,
+    "total": 1.01
    },
-   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-10T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -66,15 +66,15 @@
    "issueSizeShares": 82101740.0,
    "lot": 115,
    "subscription": {
-    "qib": 1.71,
-    "nii": 0.04,
-    "bhni": 0.04,
-    "shni": 0.05,
-    "retail": 0.05,
-    "employee": 0.13,
-    "total": 0.5
+    "qib": 2.19,
+    "nii": 0.14,
+    "bhni": 0.14,
+    "shni": 0.14,
+    "retail": 0.12,
+    "employee": 0.28,
+    "total": 0.69
    },
-   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-10T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -92,14 +92,14 @@
    "issueSizeShares": 24443185.0,
    "lot": 42,
    "subscription": {
-    "qib": 0.12,
-    "nii": 0.01,
-    "bhni": 0.01,
-    "shni": 0.02,
-    "retail": 0.03,
-    "total": 0.05
+    "qib": 0.98,
+    "nii": 0.04,
+    "bhni": 0.04,
+    "shni": 0.04,
+    "retail": 0.05,
+    "total": 0.31
    },
-   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-10T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -119,7 +119,7 @@
    "subscription": {
     "total": 0.38
    },
-   "subscriptionUpdated": "2026-12-09T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-10T17:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "open"
   },
@@ -136,11 +136,18 @@
    "issueSizeShares": 56524311.0,
    "lot": 83,
    "subscription": {
-    "total": 0.0
+    "qib": 1.05,
+    "nii": 0.01,
+    "bhni": 0.01,
+    "shni": 0.02,
+    "retail": 0.03,
+    "employee": 0.79,
+    "total": 0.31
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-10T17:00:00+05:30"
   },
   {
    "id": "LALBABA",
@@ -155,11 +162,32 @@
    "issueSizeShares": 16922502.0,
    "lot": 35,
    "subscription": {
-    "total": 0.0
+    "qib": 0.06,
+    "nii": 0.61,
+    "bhni": 0.51,
+    "shni": 0.82,
+    "retail": 0.48,
+    "total": 0.39
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-10T17:00:00+05:30"
+  },
+  {
+   "id": "DASRA",
+   "symbol": "DASRA",
+   "series": "SME",
+   "name": "Dasra Healthcare Limited",
+   "type": "SME",
+   "open": "2026-12-15",
+   "close": "2026-12-17",
+   "priceLow": 184.0,
+   "priceHigh": 194.0,
+   "issueSizeShares": 3750000.0,
+   "status": "upcoming",
+   "lot": 600,
+   "registrar": "Bigshare Services Private Limited"
   },
   {
    "id": "SHREESIDHI",
