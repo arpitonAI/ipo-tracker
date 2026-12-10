@@ -1,70 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-09T15:48:41+00:00",
+ "generated": "2026-12-10T01:59:11+00:00",
  "ipos": [
-  {
-   "id": "GUJVICTORY",
-   "symbol": "GUJVICTORY",
-   "series": "EQ",
-   "name": "Gujarat Victory Forgings Limited",
-   "type": "Mainboard",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "priceLow": 142.0,
-   "priceHigh": 152.0,
-   "issueSizeShares": 12950000.0,
-   "lot": 98,
-   "subscription": {
-    "qib": 1.45,
-    "nii": 5.9,
-    "bhni": 6.41,
-    "shni": 4.89,
-    "retail": 2.61,
-    "total": 2.98
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
-   "status": "open"
-  },
-  {
-   "id": "SFABTECH",
-   "symbol": "SFABTECH",
-   "series": "SME",
-   "name": "Shreyas Fabtech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "priceLow": 66.0,
-   "priceHigh": 70.0,
-   "issueSizeShares": 4134000.0,
-   "lot": 2000,
-   "subscription": {
-    "total": 2.01
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Mufg Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "YOGIRAJ",
-   "symbol": "YOGIRAJ",
-   "series": "SME",
-   "name": "Yogiraj Powertech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "priceLow": 81.0,
-   "priceHigh": 81.0,
-   "issueSizeShares": 6510400.0,
-   "lot": 1600,
-   "subscription": {
-    "total": 0.04
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "open"
-  },
   {
    "id": "MEHTAHITEC",
    "symbol": "MEHTAHITEC",
@@ -187,6 +124,44 @@
    "status": "open"
   },
   {
+   "id": "FIBE",
+   "symbol": "FIBE",
+   "series": "EQ",
+   "name": "Social Worth Technologies Limited",
+   "type": "Mainboard",
+   "open": "2026-12-10",
+   "close": "2026-12-14",
+   "priceLow": 170.0,
+   "priceHigh": 179.0,
+   "issueSizeShares": 56524311.0,
+   "status": "open",
+   "lot": 83,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
+   "id": "LALBABA",
+   "symbol": "LALBABA",
+   "series": "EQ",
+   "name": "Lalbaba Engineering Limited",
+   "type": "Mainboard",
+   "open": "2026-12-10",
+   "close": "2026-12-14",
+   "priceLow": 400.0,
+   "priceHigh": 422.0,
+   "issueSizeShares": 16922502.0,
+   "status": "open",
+   "lot": 35,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
    "id": "SHREESIDHI",
    "symbol": "SHREESIDHI",
    "series": "SME",
@@ -261,6 +236,46 @@
    },
    "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
    "registrar": "Mas Services Limited",
+   "status": "closed"
+  },
+  {
+   "id": "SFABTECH",
+   "symbol": "SFABTECH",
+   "series": "SME",
+   "name": "Shreyas Fabtech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": null,
+   "priceLow": 66.0,
+   "priceHigh": 70.0,
+   "issuePrice": null,
+   "lot": 2000,
+   "subscription": {
+    "total": 2.01
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Mufg Intime India Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "YOGIRAJ",
+   "symbol": "YOGIRAJ",
+   "series": "SME",
+   "name": "Yogiraj Powertech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": null,
+   "priceLow": 81.0,
+   "priceHigh": 81.0,
+   "issuePrice": null,
+   "lot": 1600,
+   "subscription": {
+    "total": 0.04
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
    "status": "closed"
   }
  ]
