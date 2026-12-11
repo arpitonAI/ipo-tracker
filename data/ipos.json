@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-11T05:00:18+00:00",
+ "generated": "2026-12-11T06:30:11+00:00",
  "ipos": [
   {
    "id": "INCRDFIN",
@@ -15,15 +15,15 @@
    "issueSizeShares": 82101740.0,
    "lot": 115,
    "subscription": {
-    "qib": 2.19,
-    "nii": 0.19,
-    "bhni": 0.2,
-    "shni": 0.18,
-    "retail": 0.15,
-    "employee": 0.35,
-    "total": 0.72
+    "qib": 3.23,
+    "nii": 0.28,
+    "bhni": 0.29,
+    "shni": 0.25,
+    "retail": 0.2,
+    "employee": 0.47,
+    "total": 1.05
    },
-   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
+   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -41,14 +41,14 @@
    "issueSizeShares": 24443185.0,
    "lot": 42,
    "subscription": {
-    "qib": 0.98,
-    "nii": 0.05,
-    "bhni": 0.05,
-    "shni": 0.05,
-    "retail": 0.07,
-    "total": 0.32
+    "qib": 1.45,
+    "nii": 0.06,
+    "bhni": 0.06,
+    "shni": 0.07,
+    "retail": 0.08,
+    "total": 0.47
    },
-   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
+   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -68,7 +68,7 @@
    "subscription": {
     "total": 0.38
    },
-   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
+   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "open"
   },
@@ -86,14 +86,14 @@
    "lot": 83,
    "subscription": {
     "qib": 1.05,
-    "nii": 0.02,
-    "bhni": 0.02,
+    "nii": 0.04,
+    "bhni": 0.04,
     "shni": 0.04,
-    "retail": 0.04,
-    "employee": 0.87,
-    "total": 0.32
+    "retail": 0.05,
+    "employee": 0.98,
+    "total": 0.33
    },
-   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
+   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -112,13 +112,13 @@
    "lot": 35,
    "subscription": {
     "qib": 0.07,
-    "nii": 0.8,
-    "bhni": 0.68,
-    "shni": 1.06,
-    "retail": 0.65,
-    "total": 0.52
+    "nii": 1.08,
+    "bhni": 0.87,
+    "shni": 1.5,
+    "retail": 0.95,
+    "total": 0.72
    },
-   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
+   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -134,20 +134,20 @@
    "priceLow": 120.0,
    "priceHigh": 127.0,
    "issueSizeShares": 57736392.0,
-   "status": "open",
    "lot": 118,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "qib": 0.0,
-    "nii": 0.18,
-    "bhni": 0.12,
-    "shni": 0.32,
-    "retail": 0.6,
-    "employee": 0.14,
-    "total": 0.16
+    "nii": 0.64,
+    "bhni": 0.41,
+    "shni": 1.11,
+    "retail": 1.85,
+    "employee": 0.44,
+    "total": 0.51
    },
-   "subscriptionUpdated": "2026-12-11T10:27:00+05:30"
+   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "PRISMOYO",
@@ -160,20 +160,35 @@
    "priceLow": 12.0,
    "priceHigh": 13.0,
    "issueSizeShares": 1535867422.0,
-   "status": "open",
    "lot": 1153,
+   "subscription": {
+    "qib": 0.18,
+    "nii": 0.02,
+    "bhni": 0.01,
+    "shni": 0.05,
+    "retail": 0.25,
+    "employee": 1.68,
+    "total": 0.15
+   },
+   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "subscription": {
-    "qib": 0.09,
-    "nii": 0.01,
-    "bhni": 0.0,
-    "shni": 0.02,
-    "retail": 0.11,
-    "employee": 0.58,
-    "total": 0.07
-   },
-   "subscriptionUpdated": "2026-12-11T10:27:00+05:30"
+   "status": "open"
+  },
+  {
+   "id": "ADD",
+   "symbol": "ADD",
+   "series": "SME",
+   "name": "Alps Digital Devices Limited",
+   "type": "SME",
+   "open": "2026-12-15",
+   "close": "2026-12-17",
+   "priceLow": 112.0,
+   "priceHigh": 118.0,
+   "issueSizeShares": 4809600.0,
+   "status": "upcoming",
+   "lot": 1200,
+   "registrar": "Cameo Corporate Services Limited"
   },
   {
    "id": "DASRA",
