@@ -1,77 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-11T06:30:11+00:00",
+ "generated": "2026-12-11T18:54:27+00:00",
  "ipos": [
-  {
-   "id": "INCRDFIN",
-   "symbol": "INCRDFIN",
-   "series": "EQ",
-   "name": "InCred Holdings Limited",
-   "type": "Mainboard",
-   "open": "2026-12-09",
-   "close": "2026-12-11",
-   "priceLow": 123.0,
-   "priceHigh": 130.0,
-   "issueSizeShares": 82101740.0,
-   "lot": 115,
-   "subscription": {
-    "qib": 3.23,
-    "nii": 0.28,
-    "bhni": 0.29,
-    "shni": 0.25,
-    "retail": 0.2,
-    "employee": 0.47,
-    "total": 1.05
-   },
-   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "VERITASFIN",
-   "symbol": "VERITASFIN",
-   "series": "EQ",
-   "name": "Veritas Finance Limited",
-   "type": "Mainboard",
-   "open": "2026-12-09",
-   "close": "2026-12-11",
-   "priceLow": 333.0,
-   "priceHigh": 351.0,
-   "issueSizeShares": 24443185.0,
-   "lot": 42,
-   "subscription": {
-    "qib": 1.45,
-    "nii": 0.06,
-    "bhni": 0.06,
-    "shni": 0.07,
-    "retail": 0.08,
-    "total": 0.47
-   },
-   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
-   "status": "open"
-  },
-  {
-   "id": "ACOL",
-   "symbol": "ACOL",
-   "series": "SME",
-   "name": "Aditya Creative Ornaments Limited",
-   "type": "SME",
-   "open": "2026-12-09",
-   "close": "2026-12-11",
-   "priceLow": 101.0,
-   "priceHigh": 106.0,
-   "issueSizeShares": 4604400.0,
-   "lot": 1200,
-   "subscription": {
-    "total": 0.38
-   },
-   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "open"
-  },
   {
    "id": "FIBE",
    "symbol": "FIBE",
@@ -85,15 +15,15 @@
    "issueSizeShares": 56524311.0,
    "lot": 83,
    "subscription": {
-    "qib": 1.05,
-    "nii": 0.04,
-    "bhni": 0.04,
-    "shni": 0.04,
-    "retail": 0.05,
-    "employee": 0.98,
-    "total": 0.33
+    "qib": 1.2,
+    "nii": 0.05,
+    "bhni": 0.05,
+    "shni": 0.05,
+    "retail": 0.06,
+    "employee": 1.07,
+    "total": 0.38
    },
-   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
+   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -112,13 +42,13 @@
    "lot": 35,
    "subscription": {
     "qib": 0.07,
-    "nii": 1.08,
-    "bhni": 0.87,
-    "shni": 1.5,
-    "retail": 0.95,
-    "total": 0.72
+    "nii": 2.68,
+    "bhni": 2.26,
+    "shni": 3.52,
+    "retail": 1.86,
+    "total": 1.53
    },
-   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
+   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -136,15 +66,15 @@
    "issueSizeShares": 57736392.0,
    "lot": 118,
    "subscription": {
-    "qib": 0.0,
-    "nii": 0.64,
-    "bhni": 0.41,
-    "shni": 1.11,
-    "retail": 1.85,
-    "employee": 0.44,
-    "total": 0.51
+    "qib": 0.66,
+    "nii": 2.74,
+    "bhni": 2.16,
+    "shni": 3.89,
+    "retail": 4.92,
+    "employee": 1.05,
+    "total": 2.0
    },
-   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
+   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -162,15 +92,15 @@
    "issueSizeShares": 1535867422.0,
    "lot": 1153,
    "subscription": {
-    "qib": 0.18,
-    "nii": 0.02,
-    "bhni": 0.01,
-    "shni": 0.05,
-    "retail": 0.25,
-    "employee": 1.68,
-    "total": 0.15
+    "qib": 0.51,
+    "nii": 0.14,
+    "bhni": 0.15,
+    "shni": 0.11,
+    "retail": 0.47,
+    "employee": 3.06,
+    "total": 0.4
    },
-   "subscriptionUpdated": "2026-12-11T11:54:00+05:30",
+   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -186,9 +116,9 @@
    "priceLow": 112.0,
    "priceHigh": 118.0,
    "issueSizeShares": 4809600.0,
-   "status": "upcoming",
    "lot": 1200,
-   "registrar": "Cameo Corporate Services Limited"
+   "registrar": "Cameo Corporate Services Limited",
+   "status": "upcoming"
   },
   {
    "id": "DASRA",
@@ -204,23 +134,6 @@
    "lot": 600,
    "registrar": "Bigshare Services Private Limited",
    "status": "upcoming"
-  },
-  {
-   "id": "SHREESIDHI",
-   "symbol": "SHREESIDHI",
-   "series": "SME",
-   "name": "Shree Siddhivinayak Greentech Industries Limited",
-   "type": "SME",
-   "open": "2026-11-25",
-   "close": "2026-11-27",
-   "listing": "2026-12-02",
-   "priceLow": 130.0,
-   "priceHigh": 142.0,
-   "issuePrice": 142.0,
-   "lot": 1000,
-   "subscriptionUpdated": "2026-11-27T17:51:00+05:30",
-   "registrar": "Mas Services Limited",
-   "status": "closed"
   },
   {
    "id": "AIRPRO",
