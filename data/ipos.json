@@ -1,58 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-10T17:33:18+00:00",
+ "generated": "2026-12-11T05:00:18+00:00",
  "ipos": [
-  {
-   "id": "MEHTAHITEC",
-   "symbol": "MEHTAHITEC",
-   "series": "EQ",
-   "name": "Mehta Hitech Industries Limited",
-   "type": "Mainboard",
-   "open": "2026-12-08",
-   "close": "2026-12-10",
-   "priceLow": 225.0,
-   "priceHigh": 240.0,
-   "issueSizeShares": 4513200.0,
-   "lot": 60,
-   "subscription": {
-    "qib": 65.14,
-    "nii": 227.9,
-    "bhni": 270.35,
-    "shni": 142.98,
-    "retail": 35.21,
-    "employee": 5.4,
-    "total": 82.93
-   },
-   "subscriptionUpdated": "2026-12-10T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFIN Technologies Limited",
-   "status": "open"
-  },
-  {
-   "id": "MILEGEARS",
-   "symbol": "MILEGEARS",
-   "series": "EQ",
-   "name": "Milestone Gears Limited",
-   "type": "Mainboard",
-   "open": "2026-12-08",
-   "close": "2026-12-10",
-   "priceLow": 211.0,
-   "priceHigh": 222.0,
-   "issueSizeShares": 32345969.0,
-   "lot": 67,
-   "subscription": {
-    "qib": 2.72,
-    "nii": 0.29,
-    "bhni": 0.21,
-    "shni": 0.45,
-    "retail": 0.33,
-    "total": 1.01
-   },
-   "subscriptionUpdated": "2026-12-10T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
-   "status": "open"
-  },
   {
    "id": "INCRDFIN",
    "symbol": "INCRDFIN",
@@ -67,14 +16,14 @@
    "lot": 115,
    "subscription": {
     "qib": 2.19,
-    "nii": 0.14,
-    "bhni": 0.14,
-    "shni": 0.14,
-    "retail": 0.12,
-    "employee": 0.28,
-    "total": 0.69
+    "nii": 0.19,
+    "bhni": 0.2,
+    "shni": 0.18,
+    "retail": 0.15,
+    "employee": 0.35,
+    "total": 0.72
    },
-   "subscriptionUpdated": "2026-12-10T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -93,13 +42,13 @@
    "lot": 42,
    "subscription": {
     "qib": 0.98,
-    "nii": 0.04,
-    "bhni": 0.04,
-    "shni": 0.04,
-    "retail": 0.05,
-    "total": 0.31
+    "nii": 0.05,
+    "bhni": 0.05,
+    "shni": 0.05,
+    "retail": 0.07,
+    "total": 0.32
    },
-   "subscriptionUpdated": "2026-12-10T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -119,7 +68,7 @@
    "subscription": {
     "total": 0.38
    },
-   "subscriptionUpdated": "2026-12-10T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "open"
   },
@@ -137,17 +86,17 @@
    "lot": 83,
    "subscription": {
     "qib": 1.05,
-    "nii": 0.01,
-    "bhni": 0.01,
-    "shni": 0.02,
-    "retail": 0.03,
-    "employee": 0.79,
-    "total": 0.31
+    "nii": 0.02,
+    "bhni": 0.02,
+    "shni": 0.04,
+    "retail": 0.04,
+    "employee": 0.87,
+    "total": 0.32
    },
+   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-10T17:00:00+05:30"
+   "status": "open"
   },
   {
    "id": "LALBABA",
@@ -162,17 +111,69 @@
    "issueSizeShares": 16922502.0,
    "lot": 35,
    "subscription": {
-    "qib": 0.06,
-    "nii": 0.61,
-    "bhni": 0.51,
-    "shni": 0.82,
-    "retail": 0.48,
-    "total": 0.39
+    "qib": 0.07,
+    "nii": 0.8,
+    "bhni": 0.68,
+    "shni": 1.06,
+    "retail": 0.65,
+    "total": 0.52
    },
+   "subscriptionUpdated": "2026-12-11T10:27:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
+  },
+  {
+   "id": "ATOMBERG",
+   "symbol": "ATOMBERG",
+   "series": "EQ",
+   "name": "Atomberg Technologies Limited",
+   "type": "Mainboard",
+   "open": "2026-12-11",
+   "close": "2026-12-15",
+   "priceLow": 120.0,
+   "priceHigh": 127.0,
+   "issueSizeShares": 57736392.0,
    "status": "open",
-   "subscriptionUpdated": "2026-12-10T17:00:00+05:30"
+   "lot": 118,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "qib": 0.0,
+    "nii": 0.18,
+    "bhni": 0.12,
+    "shni": 0.32,
+    "retail": 0.6,
+    "employee": 0.14,
+    "total": 0.16
+   },
+   "subscriptionUpdated": "2026-12-11T10:27:00+05:30"
+  },
+  {
+   "id": "PRISMOYO",
+   "symbol": "PRISMOYO",
+   "series": "EQ",
+   "name": "Oravel Stays Limited",
+   "type": "Mainboard",
+   "open": "2026-12-11",
+   "close": "2026-12-15",
+   "priceLow": 12.0,
+   "priceHigh": 13.0,
+   "issueSizeShares": 1535867422.0,
+   "status": "open",
+   "lot": 1153,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "qib": 0.09,
+    "nii": 0.01,
+    "bhni": 0.0,
+    "shni": 0.02,
+    "retail": 0.11,
+    "employee": 0.58,
+    "total": 0.07
+   },
+   "subscriptionUpdated": "2026-12-11T10:27:00+05:30"
   },
   {
    "id": "DASRA",
@@ -185,9 +186,9 @@
    "priceLow": 184.0,
    "priceHigh": 194.0,
    "issueSizeShares": 3750000.0,
-   "status": "upcoming",
    "lot": 600,
-   "registrar": "Bigshare Services Private Limited"
+   "registrar": "Bigshare Services Private Limited",
+   "status": "upcoming"
   },
   {
    "id": "SHREESIDHI",
@@ -254,10 +255,10 @@
    "type": "SME",
    "open": "2026-12-04",
    "close": "2026-12-08",
-   "listing": null,
+   "listing": "2026-12-11",
    "priceLow": 114.0,
    "priceHigh": 114.0,
-   "issuePrice": null,
+   "issuePrice": 114.0,
    "lot": 1200,
    "subscription": {
     "total": 0.24
