@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-14T04:18:12+00:00",
+ "generated": "2026-12-14T18:16:17+00:00",
  "ipos": [
   {
    "id": "FIBE",
@@ -15,15 +15,15 @@
    "issueSizeShares": 56524311.0,
    "lot": 83,
    "subscription": {
-    "qib": 1.2,
-    "nii": 0.05,
-    "bhni": 0.05,
-    "shni": 0.05,
-    "retail": 0.06,
-    "employee": 1.07,
-    "total": 0.38
+    "qib": 7.37,
+    "nii": 2.09,
+    "bhni": 2.55,
+    "shni": 1.19,
+    "retail": 0.58,
+    "employee": 1.84,
+    "total": 2.79
    },
-   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-14T17:42:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -41,14 +41,14 @@
    "issueSizeShares": 16922502.0,
    "lot": 35,
    "subscription": {
-    "qib": 0.07,
-    "nii": 2.68,
-    "bhni": 2.26,
-    "shni": 3.52,
-    "retail": 1.86,
-    "total": 1.53
+    "qib": 141.11,
+    "nii": 67.08,
+    "bhni": 73.58,
+    "shni": 54.07,
+    "retail": 16.04,
+    "total": 62.71
    },
-   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-14T17:42:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -66,15 +66,15 @@
    "issueSizeShares": 57736392.0,
    "lot": 118,
    "subscription": {
-    "qib": 0.66,
-    "nii": 2.74,
-    "bhni": 2.16,
-    "shni": 3.89,
-    "retail": 4.92,
-    "employee": 1.05,
-    "total": 2.0
+    "qib": 1.08,
+    "nii": 39.36,
+    "bhni": 39.63,
+    "shni": 38.83,
+    "retail": 30.36,
+    "employee": 7.31,
+    "total": 16.79
    },
-   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-14T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -92,15 +92,15 @@
    "issueSizeShares": 1535867422.0,
    "lot": 1153,
    "subscription": {
-    "qib": 0.51,
-    "nii": 0.14,
-    "bhni": 0.15,
-    "shni": 0.11,
-    "retail": 0.47,
-    "employee": 3.06,
-    "total": 0.4
+    "qib": 0.82,
+    "nii": 0.4,
+    "bhni": 0.32,
+    "shni": 0.58,
+    "retail": 1.33,
+    "employee": 7.51,
+    "total": 0.8
    },
-   "subscriptionUpdated": "2026-12-11T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-14T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -115,7 +115,7 @@
    "close": "2026-12-17",
    "priceLow": 112.0,
    "priceHigh": 118.0,
-   "issueSizeShares": 4809600.0,
+   "issueSizeShares": 3445200.0,
    "lot": 1200,
    "registrar": "Cameo Corporate Services Limited",
    "status": "upcoming"
@@ -247,10 +247,10 @@
    "priceLow": 101.0,
    "priceHigh": 106.0,
    "issuePrice": null,
-   "status": "closed",
    "lot": 1200,
+   "subscriptionUpdated": "2026-12-11T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
-   "subscriptionUpdated": "2026-12-11T19:00:00+05:30"
+   "status": "closed"
   }
  ]
 }
