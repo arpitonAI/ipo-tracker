@@ -1,59 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-15T10:41:55+00:00",
+ "generated": "2026-12-15T22:27:42+00:00",
  "ipos": [
-  {
-   "id": "ATOMBERG",
-   "symbol": "ATOMBERG",
-   "series": "EQ",
-   "name": "Atomberg Technologies Limited",
-   "type": "Mainboard",
-   "open": "2026-12-11",
-   "close": "2026-12-15",
-   "priceLow": 120.0,
-   "priceHigh": 127.0,
-   "issueSizeShares": 57736392.0,
-   "lot": 118,
-   "subscription": {
-    "qib": 143.61,
-    "nii": 146.04,
-    "bhni": 160.68,
-    "shni": 116.78,
-    "retail": 78.39,
-    "employee": 22.03,
-    "total": 131.77
-   },
-   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "PRISMOYO",
-   "symbol": "PRISMOYO",
-   "series": "EQ",
-   "name": "Oravel Stays Limited",
-   "type": "Mainboard",
-   "open": "2026-12-11",
-   "close": "2026-12-15",
-   "priceLow": 12.0,
-   "priceHigh": 13.0,
-   "issueSizeShares": 1535867422.0,
-   "lot": 1153,
-   "subscription": {
-    "qib": 1.58,
-    "nii": 1.45,
-    "bhni": 1.25,
-    "shni": 1.84,
-    "retail": 2.5,
-    "employee": 12.85,
-    "total": 1.72
-   },
-   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "ADD",
    "symbol": "ADD",
@@ -69,7 +17,7 @@
    "subscription": {
     "total": 0.31
    },
-   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
+   "subscriptionUpdated": "2026-12-15T17:03:00+05:30",
    "registrar": "Cameo Corporate Services Limited",
    "status": "open"
   },
@@ -88,29 +36,47 @@
    "subscription": {
     "total": 0.3
    },
-   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
+   "subscriptionUpdated": "2026-12-15T17:03:00+05:30",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
   },
   {
-   "id": "AIRPRO",
-   "symbol": "AIRPRO",
-   "series": "SME",
-   "name": "Airpro Technology India Limited",
-   "type": "SME",
-   "open": "2026-11-27",
-   "close": "2026-12-01",
-   "listing": "2026-12-04",
-   "priceLow": 99.0,
-   "priceHigh": 99.0,
-   "issuePrice": 99.0,
-   "lot": 1200,
+   "id": "SILLVERTON",
+   "symbol": "SILLVERTON",
+   "series": "EQ",
+   "name": "Sillverton Industries Limited",
+   "type": "Mainboard",
+   "open": "2026-12-16",
+   "close": "2026-12-18",
+   "priceLow": 68.0,
+   "priceHigh": 72.0,
+   "issueSizeShares": 42367648.0,
+   "status": "open",
+   "lot": 208,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "Bigshare Services Private Limited",
    "subscription": {
-    "total": 0.08
-   },
-   "subscriptionUpdated": "2026-12-01T18:42:00+05:30",
+    "total": 0.0
+   }
+  },
+  {
+   "id": "SVATANTRA",
+   "symbol": "SVATANTRA",
+   "series": "EQ",
+   "name": "Svatantra Microfin Limited",
+   "type": "Mainboard",
+   "open": "2026-12-16",
+   "close": "2026-12-18",
+   "priceLow": 104.0,
+   "priceHigh": 110.0,
+   "issueSizeShares": 142828578.0,
+   "status": "open",
+   "lot": 136,
+   "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "closed"
+   "subscription": {
+    "total": 0.0
+   }
   },
   {
    "id": "AJPACK",
@@ -153,26 +119,6 @@
    "status": "closed"
   },
   {
-   "id": "YOGIRAJ",
-   "symbol": "YOGIRAJ",
-   "series": "SME",
-   "name": "Yogiraj Powertech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 81.0,
-   "priceHigh": 81.0,
-   "issuePrice": 81.0,
-   "lot": 1600,
-   "subscription": {
-    "total": 0.04
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "closed"
-  },
-  {
    "id": "SFABTECH",
    "symbol": "SFABTECH",
    "series": "SME",
@@ -193,6 +139,26 @@
    "status": "closed"
   },
   {
+   "id": "YOGIRAJ",
+   "symbol": "YOGIRAJ",
+   "series": "SME",
+   "name": "Yogiraj Powertech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 81.0,
+   "priceHigh": 81.0,
+   "issuePrice": 81.0,
+   "lot": 1600,
+   "subscription": {
+    "total": 0.04
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "closed"
+  },
+  {
    "id": "ACOL",
    "symbol": "ACOL",
    "series": "SME",
@@ -200,10 +166,10 @@
    "type": "SME",
    "open": "2026-12-09",
    "close": "2026-12-11",
-   "listing": null,
+   "listing": "2026-12-16",
    "priceLow": 101.0,
    "priceHigh": 106.0,
-   "issuePrice": null,
+   "issuePrice": 106.0,
    "lot": 1200,
    "subscriptionUpdated": "2026-12-11T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
