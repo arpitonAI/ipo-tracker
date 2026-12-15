@@ -1,58 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-14T18:16:17+00:00",
+ "generated": "2026-12-15T09:10:25+00:00",
  "ipos": [
-  {
-   "id": "FIBE",
-   "symbol": "FIBE",
-   "series": "EQ",
-   "name": "Social Worth Technologies Limited",
-   "type": "Mainboard",
-   "open": "2026-12-10",
-   "close": "2026-12-14",
-   "priceLow": 170.0,
-   "priceHigh": 179.0,
-   "issueSizeShares": 56524311.0,
-   "lot": 83,
-   "subscription": {
-    "qib": 7.37,
-    "nii": 2.09,
-    "bhni": 2.55,
-    "shni": 1.19,
-    "retail": 0.58,
-    "employee": 1.84,
-    "total": 2.79
-   },
-   "subscriptionUpdated": "2026-12-14T17:42:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "LALBABA",
-   "symbol": "LALBABA",
-   "series": "EQ",
-   "name": "Lalbaba Engineering Limited",
-   "type": "Mainboard",
-   "open": "2026-12-10",
-   "close": "2026-12-14",
-   "priceLow": 400.0,
-   "priceHigh": 422.0,
-   "issueSizeShares": 16922502.0,
-   "lot": 35,
-   "subscription": {
-    "qib": 141.11,
-    "nii": 67.08,
-    "bhni": 73.58,
-    "shni": 54.07,
-    "retail": 16.04,
-    "total": 62.71
-   },
-   "subscriptionUpdated": "2026-12-14T17:42:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "ATOMBERG",
    "symbol": "ATOMBERG",
@@ -66,15 +15,15 @@
    "issueSizeShares": 57736392.0,
    "lot": 118,
    "subscription": {
-    "qib": 1.08,
-    "nii": 39.36,
-    "bhni": 39.63,
-    "shni": 38.83,
-    "retail": 30.36,
-    "employee": 7.31,
-    "total": 16.79
+    "qib": 49.89,
+    "nii": 127.16,
+    "bhni": 140.05,
+    "shni": 101.38,
+    "retail": 68.26,
+    "employee": 19.37,
+    "total": 73.98
    },
-   "subscriptionUpdated": "2026-12-14T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -92,15 +41,15 @@
    "issueSizeShares": 1535867422.0,
    "lot": 1153,
    "subscription": {
-    "qib": 0.82,
-    "nii": 0.4,
-    "bhni": 0.32,
-    "shni": 0.58,
-    "retail": 1.33,
-    "employee": 7.51,
-    "total": 0.8
+    "qib": 1.39,
+    "nii": 1.06,
+    "bhni": 0.92,
+    "shni": 1.36,
+    "retail": 2.21,
+    "employee": 11.78,
+    "total": 1.46
    },
-   "subscriptionUpdated": "2026-12-14T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -118,7 +67,11 @@
    "issueSizeShares": 3445200.0,
    "lot": 1200,
    "registrar": "Cameo Corporate Services Limited",
-   "status": "upcoming"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
+   "subscription": {
+    "total": 0.31
+   }
   },
   {
    "id": "DASRA",
@@ -133,7 +86,11 @@
    "issueSizeShares": 3750000.0,
    "lot": 600,
    "registrar": "Bigshare Services Private Limited",
-   "status": "upcoming"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
+   "subscription": {
+    "total": 0.3
+   }
   },
   {
    "id": "AIRPRO",
@@ -196,26 +153,6 @@
    "status": "closed"
   },
   {
-   "id": "SFABTECH",
-   "symbol": "SFABTECH",
-   "series": "SME",
-   "name": "Shreyas Fabtech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 66.0,
-   "priceHigh": 70.0,
-   "issuePrice": 70.0,
-   "lot": 2000,
-   "subscription": {
-    "total": 2.01
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Mufg Intime India Private Limited",
-   "status": "closed"
-  },
-  {
    "id": "YOGIRAJ",
    "symbol": "YOGIRAJ",
    "series": "SME",
@@ -233,6 +170,26 @@
    },
    "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "SFABTECH",
+   "symbol": "SFABTECH",
+   "series": "SME",
+   "name": "Shreyas Fabtech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 66.0,
+   "priceHigh": 70.0,
+   "issuePrice": 70.0,
+   "lot": 2000,
+   "subscription": {
+    "total": 2.01
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Mufg Intime India Private Limited",
    "status": "closed"
   },
   {
