@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-15T09:10:25+00:00",
+ "generated": "2026-12-15T10:41:55+00:00",
  "ipos": [
   {
    "id": "ATOMBERG",
@@ -15,15 +15,15 @@
    "issueSizeShares": 57736392.0,
    "lot": 118,
    "subscription": {
-    "qib": 49.89,
-    "nii": 127.16,
-    "bhni": 140.05,
-    "shni": 101.38,
-    "retail": 68.26,
-    "employee": 19.37,
-    "total": 73.98
+    "qib": 143.61,
+    "nii": 146.04,
+    "bhni": 160.68,
+    "shni": 116.78,
+    "retail": 78.39,
+    "employee": 22.03,
+    "total": 131.77
    },
-   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
+   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -41,15 +41,15 @@
    "issueSizeShares": 1535867422.0,
    "lot": 1153,
    "subscription": {
-    "qib": 1.39,
-    "nii": 1.06,
-    "bhni": 0.92,
-    "shni": 1.36,
-    "retail": 2.21,
-    "employee": 11.78,
-    "total": 1.46
+    "qib": 1.58,
+    "nii": 1.45,
+    "bhni": 1.25,
+    "shni": 1.84,
+    "retail": 2.5,
+    "employee": 12.85,
+    "total": 1.72
    },
-   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
+   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -66,12 +66,12 @@
    "priceHigh": 118.0,
    "issueSizeShares": 3445200.0,
    "lot": 1200,
-   "registrar": "Cameo Corporate Services Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
    "subscription": {
     "total": 0.31
-   }
+   },
+   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
+   "registrar": "Cameo Corporate Services Limited",
+   "status": "open"
   },
   {
    "id": "DASRA",
@@ -85,12 +85,12 @@
    "priceHigh": 194.0,
    "issueSizeShares": 3750000.0,
    "lot": 600,
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-15T14:36:00+05:30",
    "subscription": {
     "total": 0.3
-   }
+   },
+   "subscriptionUpdated": "2026-12-15T16:06:00+05:30",
+   "registrar": "Bigshare Services Private Limited",
+   "status": "open"
   },
   {
    "id": "AIRPRO",
