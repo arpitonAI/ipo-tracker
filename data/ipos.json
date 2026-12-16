@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-16T05:24:47+00:00",
+ "generated": "2026-12-16T06:25:16+00:00",
  "ipos": [
   {
    "id": "ADD",
@@ -17,7 +17,7 @@
    "subscription": {
     "total": 0.31
    },
-   "subscriptionUpdated": "2026-12-16T10:51:00+05:30",
+   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
    "registrar": "Cameo Corporate Services Limited",
    "status": "open"
   },
@@ -36,7 +36,7 @@
    "subscription": {
     "total": 0.3
    },
-   "subscriptionUpdated": "2026-12-16T10:48:00+05:30",
+   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
   },
@@ -53,17 +53,17 @@
    "issueSizeShares": 42367648.0,
    "lot": 208,
    "subscription": {
-    "qib": 0.0,
-    "nii": 0.36,
-    "bhni": 0.47,
-    "shni": 0.13,
-    "retail": 0.15,
-    "total": 0.15
+    "qib": 0.03,
+    "nii": 0.65,
+    "bhni": 0.83,
+    "shni": 0.29,
+    "retail": 0.25,
+    "total": 0.28
    },
+   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-16T10:51:00+05:30"
+   "status": "open"
   },
   {
    "id": "SVATANTRA",
@@ -81,15 +81,15 @@
     "qib": 0.0,
     "nii": 0.02,
     "bhni": 0.01,
-    "shni": 0.03,
-    "retail": 0.04,
-    "employee": 0.15,
-    "total": 0.03
+    "shni": 0.04,
+    "retail": 0.06,
+    "employee": 0.22,
+    "total": 0.04
    },
+   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-16T10:51:00+05:30"
+   "status": "open"
   },
   {
    "id": "AJPACK",
