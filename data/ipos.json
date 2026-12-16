@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-16T06:25:16+00:00",
+ "generated": "2026-12-16T13:53:47+00:00",
  "ipos": [
   {
    "id": "ADD",
@@ -17,7 +17,7 @@
    "subscription": {
     "total": 0.31
    },
-   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
+   "subscriptionUpdated": "2026-12-16T17:00:00+05:30",
    "registrar": "Cameo Corporate Services Limited",
    "status": "open"
   },
@@ -36,7 +36,7 @@
    "subscription": {
     "total": 0.3
    },
-   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
+   "subscriptionUpdated": "2026-12-16T17:00:00+05:30",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
   },
@@ -53,14 +53,14 @@
    "issueSizeShares": 42367648.0,
    "lot": 208,
    "subscription": {
-    "qib": 0.03,
-    "nii": 0.65,
-    "bhni": 0.83,
-    "shni": 0.29,
-    "retail": 0.25,
-    "total": 0.28
+    "qib": 0.75,
+    "nii": 2.47,
+    "bhni": 3.26,
+    "shni": 0.89,
+    "retail": 0.62,
+    "total": 1.06
    },
-   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
+   "subscriptionUpdated": "2026-12-16T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -78,18 +78,33 @@
    "issueSizeShares": 142828578.0,
    "lot": 136,
    "subscription": {
-    "qib": 0.0,
-    "nii": 0.02,
-    "bhni": 0.01,
-    "shni": 0.04,
-    "retail": 0.06,
-    "employee": 0.22,
-    "total": 0.04
+    "qib": 1.07,
+    "nii": 0.05,
+    "bhni": 0.03,
+    "shni": 0.09,
+    "retail": 0.11,
+    "employee": 0.37,
+    "total": 0.37
    },
-   "subscriptionUpdated": "2026-12-16T11:51:00+05:30",
+   "subscriptionUpdated": "2026-12-16T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
+  },
+  {
+   "id": "HARITIND",
+   "symbol": "HARITIND",
+   "series": "SME",
+   "name": "Harit Industries Limited",
+   "type": "SME",
+   "open": "2026-12-17",
+   "close": "2026-12-21",
+   "priceLow": 114.0,
+   "priceHigh": 120.0,
+   "issueSizeShares": 6139200.0,
+   "status": "upcoming",
+   "lot": 1200,
+   "registrar": "Bigshare Services Private Limited"
   },
   {
    "id": "AJPACK",
