@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-16T20:37:48+00:00",
+ "generated": "2026-12-16T21:37:27+00:00",
  "ipos": [
   {
    "id": "ADD",
@@ -102,13 +102,13 @@
    "priceLow": 774.0,
    "priceHigh": 819.0,
    "issueSizeShares": 2621500.0,
-   "status": "open",
    "lot": 18,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "Bigshare Services Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "Bigshare Services Private Limited",
+   "status": "open"
   },
   {
    "id": "CARLINDIA",
@@ -121,13 +121,13 @@
    "priceLow": 404.0,
    "priceHigh": 425.0,
    "issueSizeShares": 60493222.0,
-   "status": "open",
    "lot": 35,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "HOTELPOLO",
@@ -140,13 +140,13 @@
    "priceLow": 255.0,
    "priceHigh": 268.0,
    "issueSizeShares": 11154928.0,
-   "status": "open",
    "lot": 55,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "UJINPHARMA",
@@ -159,13 +159,13 @@
    "priceLow": 145.0,
    "priceHigh": 153.0,
    "issueSizeShares": 13405980.0,
-   "status": "open",
    "lot": 90,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "KFin Technologies Limited",
+   "status": "open"
   },
   {
    "id": "HARITIND",
