@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-17T15:47:11+00:00",
+ "generated": "2026-12-17T17:28:09+00:00",
  "ipos": [
   {
    "id": "ADD",
@@ -251,26 +251,6 @@
    "status": "closed"
   },
   {
-   "id": "YOGIRAJ",
-   "symbol": "YOGIRAJ",
-   "series": "SME",
-   "name": "Yogiraj Powertech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 81.0,
-   "priceHigh": 81.0,
-   "issuePrice": 81.0,
-   "lot": 1600,
-   "subscription": {
-    "total": 0.04
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "closed"
-  },
-  {
    "id": "SFABTECH",
    "symbol": "SFABTECH",
    "series": "SME",
@@ -288,6 +268,26 @@
    },
    "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Mufg Intime India Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "YOGIRAJ",
+   "symbol": "YOGIRAJ",
+   "series": "SME",
+   "name": "Yogiraj Powertech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 81.0,
+   "priceHigh": 81.0,
+   "issuePrice": 81.0,
+   "lot": 1600,
+   "subscription": {
+    "total": 0.04
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
    "status": "closed"
   },
   {
