@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-17T09:06:08+00:00",
+ "generated": "2026-12-17T15:47:11+00:00",
  "ipos": [
   {
    "id": "ADD",
@@ -17,7 +17,7 @@
    "subscription": {
     "total": 0.31
    },
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30",
+   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
    "registrar": "Cameo Corporate Services Limited",
    "status": "open"
   },
@@ -36,7 +36,7 @@
    "subscription": {
     "total": 0.3
    },
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30",
+   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
   },
@@ -53,14 +53,14 @@
    "issueSizeShares": 42367648.0,
    "lot": 208,
    "subscription": {
-    "qib": 0.93,
-    "nii": 3.2,
-    "bhni": 3.83,
-    "shni": 1.95,
-    "retail": 1.54,
-    "total": 1.73
+    "qib": 1.64,
+    "nii": 3.78,
+    "bhni": 4.37,
+    "shni": 2.6,
+    "retail": 1.86,
+    "total": 2.21
    },
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30",
+   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -78,15 +78,15 @@
    "issueSizeShares": 142828578.0,
    "lot": 136,
    "subscription": {
-    "qib": 1.07,
-    "nii": 0.11,
-    "bhni": 0.07,
-    "shni": 0.19,
-    "retail": 0.22,
-    "employee": 0.61,
-    "total": 0.44
+    "qib": 1.08,
+    "nii": 0.15,
+    "bhni": 0.11,
+    "shni": 0.24,
+    "retail": 0.25,
+    "employee": 0.68,
+    "total": 0.47
    },
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30",
+   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -105,16 +105,16 @@
    "lot": 18,
    "subscription": {
     "qib": 10.71,
-    "nii": 0.08,
-    "bhni": 0.06,
-    "shni": 0.13,
-    "retail": 0.19,
-    "total": 3.17
+    "nii": 0.21,
+    "bhni": 0.17,
+    "shni": 0.29,
+    "retail": 0.3,
+    "total": 3.26
    },
+   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30"
+   "status": "open"
   },
   {
    "id": "CARLINDIA",
@@ -130,16 +130,16 @@
    "lot": 35,
    "subscription": {
     "qib": 0.22,
-    "nii": 0.86,
-    "bhni": 0.65,
-    "shni": 1.29,
-    "retail": 0.65,
-    "total": 0.57
+    "nii": 1.46,
+    "bhni": 1.24,
+    "shni": 1.9,
+    "retail": 0.85,
+    "total": 0.8
    },
+   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30"
+   "status": "open"
   },
   {
    "id": "HOTELPOLO",
@@ -157,14 +157,14 @@
     "qib": 0.0,
     "nii": 0.15,
     "bhni": 0.22,
-    "shni": 0.01,
-    "retail": 0.03,
+    "shni": 0.02,
+    "retail": 0.04,
     "total": 0.05
    },
+   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30"
+   "status": "open"
   },
   {
    "id": "UJINPHARMA",
@@ -180,16 +180,16 @@
    "lot": 90,
    "subscription": {
     "qib": 0.17,
-    "nii": 0.98,
-    "bhni": 1.42,
-    "shni": 0.1,
-    "retail": 0.15,
-    "total": 0.34
+    "nii": 1.31,
+    "bhni": 1.87,
+    "shni": 0.2,
+    "retail": 0.2,
+    "total": 0.43
    },
+   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30"
+   "status": "open"
   },
   {
    "id": "HARITIND",
@@ -203,12 +203,12 @@
    "priceHigh": 120.0,
    "issueSizeShares": 6139200.0,
    "lot": 1200,
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-17T14:30:00+05:30",
    "subscription": {
     "total": 0.79
-   }
+   },
+   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "registrar": "Bigshare Services Private Limited",
+   "status": "open"
   },
   {
    "id": "AJPACK",
@@ -251,26 +251,6 @@
    "status": "closed"
   },
   {
-   "id": "SFABTECH",
-   "symbol": "SFABTECH",
-   "series": "SME",
-   "name": "Shreyas Fabtech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 66.0,
-   "priceHigh": 70.0,
-   "issuePrice": 70.0,
-   "lot": 2000,
-   "subscription": {
-    "total": 2.01
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Mufg Intime India Private Limited",
-   "status": "closed"
-  },
-  {
    "id": "YOGIRAJ",
    "symbol": "YOGIRAJ",
    "series": "SME",
@@ -288,6 +268,26 @@
    },
    "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "SFABTECH",
+   "symbol": "SFABTECH",
+   "series": "SME",
+   "name": "Shreyas Fabtech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 66.0,
+   "priceHigh": 70.0,
+   "issuePrice": 70.0,
+   "lot": 2000,
+   "subscription": {
+    "total": 2.01
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Mufg Intime India Private Limited",
    "status": "closed"
   },
   {
