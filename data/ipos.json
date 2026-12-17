@@ -1,45 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-17T18:16:51+00:00",
+ "generated": "2026-12-17T22:44:03+00:00",
  "ipos": [
-  {
-   "id": "ADD",
-   "symbol": "ADD",
-   "series": "SME",
-   "name": "Alps Digital Devices Limited",
-   "type": "SME",
-   "open": "2026-12-15",
-   "close": "2026-12-17",
-   "priceLow": 112.0,
-   "priceHigh": 118.0,
-   "issueSizeShares": 3445200.0,
-   "lot": 1200,
-   "subscription": {
-    "total": 0.31
-   },
-   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
-   "registrar": "Cameo Corporate Services Limited",
-   "status": "open"
-  },
-  {
-   "id": "DASRA",
-   "symbol": "DASRA",
-   "series": "SME",
-   "name": "Dasra Healthcare Limited",
-   "type": "SME",
-   "open": "2026-12-15",
-   "close": "2026-12-17",
-   "priceLow": 184.0,
-   "priceHigh": 194.0,
-   "issueSizeShares": 3750000.0,
-   "lot": 600,
-   "subscription": {
-    "total": 0.3
-   },
-   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open"
-  },
   {
    "id": "SILLVERTON",
    "symbol": "SILLVERTON",
@@ -211,24 +173,23 @@
    "status": "open"
   },
   {
-   "id": "AJPACK",
-   "symbol": "AJPACK",
-   "series": "SME",
-   "name": "A J Packaging Limited",
-   "type": "SME",
-   "open": "2026-12-01",
-   "close": "2026-12-03",
-   "listing": "2026-12-08",
-   "priceLow": 175.0,
-   "priceHigh": 180.0,
-   "issuePrice": 180.0,
-   "lot": 800,
+   "id": "ANJALILAB",
+   "symbol": "ANJALILAB",
+   "series": "EQ",
+   "name": "Anjali Labtech Limited",
+   "type": "Mainboard",
+   "open": "2026-12-18",
+   "close": "2026-12-22",
+   "priceLow": 512.0,
+   "priceHigh": 539.0,
+   "issueSizeShares": 15039062.0,
+   "status": "open",
+   "lot": 27,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
-    "total": 4.65
-   },
-   "subscriptionUpdated": "2026-12-03T18:57:00+05:30",
-   "registrar": "Mufg Intime India Private Limited",
-   "status": "closed"
+    "total": 0.0
+   }
   },
   {
    "id": "SBTAPES",
@@ -248,26 +209,6 @@
    },
    "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
    "registrar": "Mas Services Limited",
-   "status": "closed"
-  },
-  {
-   "id": "SFABTECH",
-   "symbol": "SFABTECH",
-   "series": "SME",
-   "name": "Shreyas Fabtech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 66.0,
-   "priceHigh": 70.0,
-   "issuePrice": 70.0,
-   "lot": 2000,
-   "subscription": {
-    "total": 2.01
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Mufg Intime India Private Limited",
    "status": "closed"
   },
   {
@@ -291,6 +232,26 @@
    "status": "closed"
   },
   {
+   "id": "SFABTECH",
+   "symbol": "SFABTECH",
+   "series": "SME",
+   "name": "Shreyas Fabtech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 66.0,
+   "priceHigh": 70.0,
+   "issuePrice": 70.0,
+   "lot": 2000,
+   "subscription": {
+    "total": 2.01
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Mufg Intime India Private Limited",
+   "status": "closed"
+  },
+  {
    "id": "ACOL",
    "symbol": "ACOL",
    "series": "SME",
@@ -305,6 +266,46 @@
    "lot": 1200,
    "subscriptionUpdated": "2026-12-11T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "DASRA",
+   "symbol": "DASRA",
+   "series": "SME",
+   "name": "Dasra Healthcare Limited",
+   "type": "SME",
+   "open": "2026-12-15",
+   "close": "2026-12-17",
+   "listing": null,
+   "priceLow": 184.0,
+   "priceHigh": 194.0,
+   "issuePrice": null,
+   "lot": 600,
+   "subscription": {
+    "total": 0.3
+   },
+   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
+   "registrar": "Bigshare Services Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "ADD",
+   "symbol": "ADD",
+   "series": "SME",
+   "name": "Alps Digital Devices Limited",
+   "type": "SME",
+   "open": "2026-12-15",
+   "close": "2026-12-17",
+   "listing": null,
+   "priceLow": 112.0,
+   "priceHigh": 118.0,
+   "issuePrice": null,
+   "lot": 1200,
+   "subscription": {
+    "total": 0.31
+   },
+   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
+   "registrar": "Cameo Corporate Services Limited",
    "status": "closed"
   }
  ]
