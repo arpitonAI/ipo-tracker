@@ -1,58 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-18T18:01:01+00:00",
+ "generated": "2026-12-18T22:41:20+00:00",
  "ipos": [
-  {
-   "id": "SILLVERTON",
-   "symbol": "SILLVERTON",
-   "series": "EQ",
-   "name": "Sillverton Industries Limited",
-   "type": "Mainboard",
-   "open": "2026-12-16",
-   "close": "2026-12-18",
-   "priceLow": 68.0,
-   "priceHigh": 72.0,
-   "issueSizeShares": 42367648.0,
-   "lot": 208,
-   "subscription": {
-    "qib": 3.23,
-    "nii": 16.18,
-    "bhni": 17.55,
-    "shni": 13.45,
-    "retail": 6.09,
-    "total": 7.48
-   },
-   "subscriptionUpdated": "2026-12-18T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "SVATANTRA",
-   "symbol": "SVATANTRA",
-   "series": "EQ",
-   "name": "Svatantra Microfin Limited",
-   "type": "Mainboard",
-   "open": "2026-12-16",
-   "close": "2026-12-18",
-   "priceLow": 104.0,
-   "priceHigh": 110.0,
-   "issueSizeShares": 142828578.0,
-   "lot": 136,
-   "subscription": {
-    "qib": 5.06,
-    "nii": 1.59,
-    "bhni": 1.52,
-    "shni": 1.73,
-    "retail": 1.07,
-    "employee": 1.26,
-    "total": 2.31
-   },
-   "subscriptionUpdated": "2026-12-18T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "APPLCONTNR",
    "symbol": "APPLCONTNR",
