@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-17T22:44:03+00:00",
+ "generated": "2026-12-18T02:00:51+00:00",
  "ipos": [
   {
    "id": "SILLVERTON",
@@ -183,13 +183,13 @@
    "priceLow": 512.0,
    "priceHigh": 539.0,
    "issueSizeShares": 15039062.0,
-   "status": "open",
    "lot": 27,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "SBTAPES",
