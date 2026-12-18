@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-18T02:00:51+00:00",
+ "generated": "2026-12-18T09:01:38+00:00",
  "ipos": [
   {
    "id": "SILLVERTON",
@@ -15,14 +15,14 @@
    "issueSizeShares": 42367648.0,
    "lot": 208,
    "subscription": {
-    "qib": 1.64,
-    "nii": 3.78,
-    "bhni": 4.37,
-    "shni": 2.6,
-    "retail": 1.86,
-    "total": 2.21
+    "qib": 1.69,
+    "nii": 9.07,
+    "bhni": 9.65,
+    "shni": 7.9,
+    "retail": 4.3,
+    "total": 4.61
    },
-   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -40,15 +40,15 @@
    "issueSizeShares": 142828578.0,
    "lot": 136,
    "subscription": {
-    "qib": 1.08,
-    "nii": 0.15,
-    "bhni": 0.11,
-    "shni": 0.24,
-    "retail": 0.25,
-    "employee": 0.68,
-    "total": 0.47
+    "qib": 2.95,
+    "nii": 0.66,
+    "bhni": 0.58,
+    "shni": 0.83,
+    "retail": 0.48,
+    "employee": 1.09,
+    "total": 1.22
    },
-   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -67,13 +67,13 @@
    "lot": 18,
    "subscription": {
     "qib": 10.71,
-    "nii": 0.21,
-    "bhni": 0.17,
-    "shni": 0.29,
-    "retail": 0.3,
-    "total": 3.26
+    "nii": 0.5,
+    "bhni": 0.35,
+    "shni": 0.8,
+    "retail": 0.87,
+    "total": 3.6
    },
-   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -91,14 +91,14 @@
    "issueSizeShares": 60493222.0,
    "lot": 35,
    "subscription": {
-    "qib": 0.22,
-    "nii": 1.46,
-    "bhni": 1.24,
-    "shni": 1.9,
-    "retail": 0.85,
-    "total": 0.8
+    "qib": 0.23,
+    "nii": 3.98,
+    "bhni": 3.6,
+    "shni": 4.75,
+    "retail": 1.81,
+    "total": 1.83
    },
-   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -117,13 +117,13 @@
    "lot": 55,
    "subscription": {
     "qib": 0.0,
-    "nii": 0.15,
-    "bhni": 0.22,
-    "shni": 0.02,
-    "retail": 0.04,
-    "total": 0.05
+    "nii": 0.24,
+    "bhni": 0.34,
+    "shni": 0.03,
+    "retail": 0.07,
+    "total": 0.08
    },
-   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -141,14 +141,14 @@
    "issueSizeShares": 13405980.0,
    "lot": 90,
    "subscription": {
-    "qib": 0.17,
-    "nii": 1.31,
-    "bhni": 1.87,
-    "shni": 0.2,
-    "retail": 0.2,
-    "total": 0.43
+    "qib": 2.76,
+    "nii": 1.56,
+    "bhni": 2.11,
+    "shni": 0.47,
+    "retail": 0.38,
+    "total": 1.31
    },
-   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "KFin Technologies Limited",
    "status": "open"
@@ -168,7 +168,7 @@
    "subscription": {
     "total": 0.79
    },
-   "subscriptionUpdated": "2026-12-17T17:03:00+05:30",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
   },
@@ -185,11 +185,32 @@
    "issueSizeShares": 15039062.0,
    "lot": 27,
    "subscription": {
-    "total": 0.0
+    "qib": 0.01,
+    "nii": 4.45,
+    "bhni": 3.26,
+    "shni": 6.82,
+    "retail": 2.21,
+    "total": 2.06
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-18T14:24:00+05:30"
+  },
+  {
+   "id": "ECOFUEL",
+   "symbol": "ECOFUEL",
+   "series": "SME",
+   "name": "Eco Fuel Systems (India) Limited",
+   "type": "SME",
+   "open": "2026-12-21",
+   "close": "2026-12-23",
+   "priceLow": 102.0,
+   "priceHigh": 108.0,
+   "issueSizeShares": 6002400.0,
+   "status": "upcoming",
+   "lot": 1200,
+   "registrar": "Skyline Financial Services Private Limited "
   },
   {
    "id": "SBTAPES",
