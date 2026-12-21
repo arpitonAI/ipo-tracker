@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-21T19:39:36+00:00",
+ "generated": "2026-12-21T21:36:19+00:00",
  "ipos": [
   {
    "id": "ANJALILAB",
@@ -57,13 +57,13 @@
    "priceLow": 129.0,
    "priceHigh": 136.0,
    "issueSizeShares": 6930000.0,
-   "status": "open",
    "lot": 110,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "SDE",
@@ -76,13 +76,13 @@
    "priceLow": 93.0,
    "priceHigh": 98.0,
    "issueSizeShares": 204458873.0,
-   "status": "open",
    "lot": 153,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "SUPREET",
@@ -95,13 +95,13 @@
    "priceLow": 134.0,
    "priceHigh": 142.0,
    "issueSizeShares": 20895523.0,
-   "status": "open",
    "lot": 105,
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
    "subscription": {
     "total": 0.0
-   }
+   },
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "status": "open"
   },
   {
    "id": "SBTAPES",
