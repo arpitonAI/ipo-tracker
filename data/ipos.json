@@ -1,126 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-21T09:56:59+00:00",
+ "generated": "2026-12-21T19:39:36+00:00",
  "ipos": [
-  {
-   "id": "APPLCONTNR",
-   "symbol": "APPLCONTNR",
-   "series": "EQ",
-   "name": "APPL Containers Limited",
-   "type": "Mainboard",
-   "open": "2026-12-17",
-   "close": "2026-12-21",
-   "priceLow": 774.0,
-   "priceHigh": 819.0,
-   "issueSizeShares": 2621500.0,
-   "lot": 18,
-   "subscription": {
-    "qib": 11.75,
-    "nii": 10.92,
-    "bhni": 11.3,
-    "shni": 10.16,
-    "retail": 4.18,
-    "total": 7.79
-   },
-   "subscriptionUpdated": "2026-12-21T15:21:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "CARLINDIA",
-   "symbol": "CARLINDIA",
-   "series": "EQ",
-   "name": "Carlsberg India Limited",
-   "type": "Mainboard",
-   "open": "2026-12-17",
-   "close": "2026-12-21",
-   "priceLow": 404.0,
-   "priceHigh": 425.0,
-   "issueSizeShares": 60493222.0,
-   "lot": 35,
-   "subscription": {
-    "qib": 110.94,
-    "nii": 45.3,
-    "bhni": 52.7,
-    "shni": 30.5,
-    "retail": 6.91,
-    "total": 44.86
-   },
-   "subscriptionUpdated": "2026-12-21T15:24:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "HOTELPOLO",
-   "symbol": "HOTELPOLO",
-   "series": "EQ",
-   "name": "Hotel Polo Towers Limited",
-   "type": "Mainboard",
-   "open": "2026-12-17",
-   "close": "2026-12-21",
-   "priceLow": 255.0,
-   "priceHigh": 268.0,
-   "issueSizeShares": 11154928.0,
-   "lot": 55,
-   "subscription": {
-    "qib": 1.71,
-    "nii": 1.33,
-    "bhni": 1.91,
-    "shni": 0.16,
-    "retail": 0.28,
-    "total": 0.91
-   },
-   "subscriptionUpdated": "2026-12-21T15:24:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "UJINPHARMA",
-   "symbol": "UJINPHARMA",
-   "series": "EQ",
-   "name": "Ujin Pharma Limited",
-   "type": "Mainboard",
-   "open": "2026-12-17",
-   "close": "2026-12-21",
-   "priceLow": 145.0,
-   "priceHigh": 153.0,
-   "issueSizeShares": 13405980.0,
-   "lot": 90,
-   "subscription": {
-    "qib": 8.53,
-    "nii": 13.6,
-    "bhni": 14.33,
-    "shni": 12.14,
-    "retail": 2.83,
-    "total": 6.77
-   },
-   "subscriptionUpdated": "2026-12-21T15:24:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "KFin Technologies Limited",
-   "status": "open"
-  },
-  {
-   "id": "HARITIND",
-   "symbol": "HARITIND",
-   "series": "SME",
-   "name": "Harit Industries Limited",
-   "type": "SME",
-   "open": "2026-12-17",
-   "close": "2026-12-21",
-   "priceLow": 114.0,
-   "priceHigh": 120.0,
-   "issueSizeShares": 6139200.0,
-   "lot": 1200,
-   "subscription": {
-    "total": 0.79
-   },
-   "subscriptionUpdated": "2026-12-21T15:24:00+05:30",
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open"
-  },
   {
    "id": "ANJALILAB",
    "symbol": "ANJALILAB",
@@ -134,14 +15,14 @@
    "issueSizeShares": 15039062.0,
    "lot": 27,
    "subscription": {
-    "qib": 0.21,
-    "nii": 38.42,
-    "bhni": 35.84,
-    "shni": 43.59,
-    "retail": 10.34,
-    "total": 13.47
+    "qib": 0.22,
+    "nii": 43.44,
+    "bhni": 40.79,
+    "shni": 48.73,
+    "retail": 11.35,
+    "total": 15.05
    },
-   "subscriptionUpdated": "2026-12-21T15:24:00+05:30",
+   "subscriptionUpdated": "2026-12-21T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -161,9 +42,66 @@
    "subscription": {
     "total": 0.34
    },
-   "subscriptionUpdated": "2026-12-21T15:24:00+05:30",
+   "subscriptionUpdated": "2026-12-21T17:00:00+05:30",
    "registrar": "Skyline Financial Services Private Limited ",
    "status": "open"
+  },
+  {
+   "id": "KBUILD",
+   "symbol": "KBUILD",
+   "series": "EQ",
+   "name": "Krishna Buildspace Limited",
+   "type": "Mainboard",
+   "open": "2026-12-22",
+   "close": "2026-12-24",
+   "priceLow": 129.0,
+   "priceHigh": 136.0,
+   "issueSizeShares": 6930000.0,
+   "status": "open",
+   "lot": 110,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
+   "id": "SDE",
+   "symbol": "SDE",
+   "series": "EQ",
+   "name": "Sagar Defence Engineering Limited",
+   "type": "Mainboard",
+   "open": "2026-12-22",
+   "close": "2026-12-24",
+   "priceLow": 93.0,
+   "priceHigh": 98.0,
+   "issueSizeShares": 204458873.0,
+   "status": "open",
+   "lot": 153,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
+   "id": "SUPREET",
+   "symbol": "SUPREET",
+   "series": "EQ",
+   "name": "Supreet Chemicals Limited",
+   "type": "Mainboard",
+   "open": "2026-12-22",
+   "close": "2026-12-24",
+   "priceLow": 134.0,
+   "priceHigh": 142.0,
+   "issueSizeShares": 20895523.0,
+   "status": "open",
+   "lot": 105,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
   },
   {
    "id": "SBTAPES",
@@ -183,26 +121,6 @@
    },
    "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
    "registrar": "Mas Services Limited",
-   "status": "closed"
-  },
-  {
-   "id": "YOGIRAJ",
-   "symbol": "YOGIRAJ",
-   "series": "SME",
-   "name": "Yogiraj Powertech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 81.0,
-   "priceHigh": 81.0,
-   "issuePrice": 81.0,
-   "lot": 1600,
-   "subscription": {
-    "total": 0.04
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
    "status": "closed"
   },
   {
@@ -226,6 +144,26 @@
    "status": "closed"
   },
   {
+   "id": "YOGIRAJ",
+   "symbol": "YOGIRAJ",
+   "series": "SME",
+   "name": "Yogiraj Powertech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 81.0,
+   "priceHigh": 81.0,
+   "issuePrice": 81.0,
+   "lot": 1600,
+   "subscription": {
+    "total": 0.04
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "closed"
+  },
+  {
    "id": "ACOL",
    "symbol": "ACOL",
    "series": "SME",
@@ -240,6 +178,26 @@
    "lot": 1200,
    "subscriptionUpdated": "2026-12-11T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "ADD",
+   "symbol": "ADD",
+   "series": "SME",
+   "name": "Alps Digital Devices Limited",
+   "type": "SME",
+   "open": "2026-12-15",
+   "close": "2026-12-17",
+   "listing": null,
+   "priceLow": 112.0,
+   "priceHigh": 118.0,
+   "issuePrice": null,
+   "lot": 1200,
+   "subscription": {
+    "total": 0.31
+   },
+   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
+   "registrar": "Cameo Corporate Services Limited",
    "status": "closed"
   },
   {
@@ -263,23 +221,23 @@
    "status": "closed"
   },
   {
-   "id": "ADD",
-   "symbol": "ADD",
+   "id": "HARITIND",
+   "symbol": "HARITIND",
    "series": "SME",
-   "name": "Alps Digital Devices Limited",
+   "name": "Harit Industries Limited",
    "type": "SME",
-   "open": "2026-12-15",
-   "close": "2026-12-17",
+   "open": "2026-12-17",
+   "close": "2026-12-21",
    "listing": null,
-   "priceLow": 112.0,
-   "priceHigh": 118.0,
+   "priceLow": 114.0,
+   "priceHigh": 120.0,
    "issuePrice": null,
    "lot": 1200,
    "subscription": {
-    "total": 0.31
+    "total": 0.79
    },
-   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
-   "registrar": "Cameo Corporate Services Limited",
+   "subscriptionUpdated": "2026-12-21T19:00:00+05:30",
+   "registrar": "Bigshare Services Private Limited",
    "status": "closed"
   }
  ]
