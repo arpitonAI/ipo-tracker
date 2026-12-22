@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-22T03:11:27+00:00",
+ "generated": "2026-12-22T09:44:19+00:00",
  "ipos": [
   {
    "id": "ANJALILAB",
@@ -15,14 +15,14 @@
    "issueSizeShares": 15039062.0,
    "lot": 27,
    "subscription": {
-    "qib": 0.22,
-    "nii": 43.44,
-    "bhni": 40.79,
-    "shni": 48.73,
-    "retail": 11.35,
-    "total": 15.05
+    "qib": 178.43,
+    "nii": 112.05,
+    "bhni": 117.34,
+    "shni": 101.49,
+    "retail": 22.31,
+    "total": 86.15
    },
-   "subscriptionUpdated": "2026-12-21T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-22T15:06:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -42,7 +42,7 @@
    "subscription": {
     "total": 0.34
    },
-   "subscriptionUpdated": "2026-12-21T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-22T15:06:00+05:30",
    "registrar": "Skyline Financial Services Private Limited ",
    "status": "open"
   },
@@ -59,11 +59,17 @@
    "issueSizeShares": 6930000.0,
    "lot": 110,
    "subscription": {
-    "total": 0.0
+    "qib": 0.37,
+    "nii": 0.26,
+    "bhni": 0.33,
+    "shni": 0.1,
+    "retail": 0.35,
+    "total": 0.34
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-22T15:06:00+05:30"
   },
   {
    "id": "SDE",
@@ -78,11 +84,18 @@
    "issueSizeShares": 204458873.0,
    "lot": 153,
    "subscription": {
-    "total": 0.0
+    "qib": 0.0,
+    "nii": 0.07,
+    "bhni": 0.04,
+    "shni": 0.12,
+    "retail": 0.35,
+    "employee": 1.47,
+    "total": 0.08
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-22T15:06:00+05:30"
   },
   {
    "id": "SUPREET",
@@ -97,11 +110,17 @@
    "issueSizeShares": 20895523.0,
    "lot": 105,
    "subscription": {
-    "total": 0.0
+    "qib": 1.34,
+    "nii": 0.47,
+    "bhni": 0.54,
+    "shni": 0.32,
+    "retail": 0.37,
+    "total": 0.67
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-22T15:06:00+05:30"
   },
   {
    "id": "SBTAPES",
@@ -124,26 +143,6 @@
    "status": "closed"
   },
   {
-   "id": "YOGIRAJ",
-   "symbol": "YOGIRAJ",
-   "series": "SME",
-   "name": "Yogiraj Powertech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 81.0,
-   "priceHigh": 81.0,
-   "issuePrice": 81.0,
-   "lot": 1600,
-   "subscription": {
-    "total": 0.04
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "closed"
-  },
-  {
    "id": "SFABTECH",
    "symbol": "SFABTECH",
    "series": "SME",
@@ -161,6 +160,26 @@
    },
    "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Mufg Intime India Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "YOGIRAJ",
+   "symbol": "YOGIRAJ",
+   "series": "SME",
+   "name": "Yogiraj Powertech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 81.0,
+   "priceHigh": 81.0,
+   "issuePrice": 81.0,
+   "lot": 1600,
+   "subscription": {
+    "total": 0.04
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
    "status": "closed"
   },
   {
