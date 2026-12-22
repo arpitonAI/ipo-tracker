@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-22T09:44:19+00:00",
+ "generated": "2026-12-22T17:15:53+00:00",
  "ipos": [
   {
    "id": "ANJALILAB",
@@ -15,14 +15,14 @@
    "issueSizeShares": 15039062.0,
    "lot": 27,
    "subscription": {
-    "qib": 178.43,
-    "nii": 112.05,
-    "bhni": 117.34,
-    "shni": 101.49,
-    "retail": 22.31,
-    "total": 86.15
+    "qib": 226.58,
+    "nii": 121.03,
+    "bhni": 127.28,
+    "shni": 108.53,
+    "retail": 25.2,
+    "total": 103.27
    },
-   "subscriptionUpdated": "2026-12-22T15:06:00+05:30",
+   "subscriptionUpdated": "2026-12-22T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -42,7 +42,7 @@
    "subscription": {
     "total": 0.34
    },
-   "subscriptionUpdated": "2026-12-22T15:06:00+05:30",
+   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
    "registrar": "Skyline Financial Services Private Limited ",
    "status": "open"
   },
@@ -59,17 +59,17 @@
    "issueSizeShares": 6930000.0,
    "lot": 110,
    "subscription": {
-    "qib": 0.37,
-    "nii": 0.26,
-    "bhni": 0.33,
-    "shni": 0.1,
-    "retail": 0.35,
-    "total": 0.34
+    "qib": 0.74,
+    "nii": 0.27,
+    "bhni": 0.35,
+    "shni": 0.12,
+    "retail": 0.51,
+    "total": 0.53
    },
+   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-22T15:06:00+05:30"
+   "status": "open"
   },
   {
    "id": "SDE",
@@ -85,17 +85,17 @@
    "lot": 153,
    "subscription": {
     "qib": 0.0,
-    "nii": 0.07,
-    "bhni": 0.04,
-    "shni": 0.12,
-    "retail": 0.35,
-    "employee": 1.47,
-    "total": 0.08
+    "nii": 0.1,
+    "bhni": 0.07,
+    "shni": 0.15,
+    "retail": 0.4,
+    "employee": 1.54,
+    "total": 0.1
    },
+   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-22T15:06:00+05:30"
+   "status": "open"
   },
   {
    "id": "SUPREET",
@@ -111,16 +111,31 @@
    "lot": 105,
    "subscription": {
     "qib": 1.34,
-    "nii": 0.47,
-    "bhni": 0.54,
-    "shni": 0.32,
-    "retail": 0.37,
-    "total": 0.67
+    "nii": 0.64,
+    "bhni": 0.75,
+    "shni": 0.41,
+    "retail": 0.48,
+    "total": 0.76
    },
+   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open",
-   "subscriptionUpdated": "2026-12-22T15:06:00+05:30"
+   "status": "open"
+  },
+  {
+   "id": "CONCEPTIA",
+   "symbol": "CONCEPTIA",
+   "series": "SME",
+   "name": "Conceptia Technologies Limited",
+   "type": "SME",
+   "open": "2026-12-28",
+   "close": "2026-12-30",
+   "priceLow": 77.0,
+   "priceHigh": 81.0,
+   "issueSizeShares": 2601600.0,
+   "status": "upcoming",
+   "lot": 1600,
+   "registrar": "Integrated Registry Management Services Private Limited"
   },
   {
    "id": "SBTAPES",
