@@ -1,32 +1,7 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-22T17:15:53+00:00",
+ "generated": "2026-12-22T18:31:43+00:00",
  "ipos": [
-  {
-   "id": "ANJALILAB",
-   "symbol": "ANJALILAB",
-   "series": "EQ",
-   "name": "Anjali Labtech Limited",
-   "type": "Mainboard",
-   "open": "2026-12-18",
-   "close": "2026-12-22",
-   "priceLow": 512.0,
-   "priceHigh": 539.0,
-   "issueSizeShares": 15039062.0,
-   "lot": 27,
-   "subscription": {
-    "qib": 226.58,
-    "nii": 121.03,
-    "bhni": 127.28,
-    "shni": 108.53,
-    "retail": 25.2,
-    "total": 103.27
-   },
-   "subscriptionUpdated": "2026-12-22T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
   {
    "id": "ECOFUEL",
    "symbol": "ECOFUEL",
@@ -133,28 +108,28 @@
    "priceLow": 77.0,
    "priceHigh": 81.0,
    "issueSizeShares": 2601600.0,
-   "status": "upcoming",
    "lot": 1600,
-   "registrar": "Integrated Registry Management Services Private Limited"
+   "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "upcoming"
   },
   {
-   "id": "SBTAPES",
-   "symbol": "SBTAPES",
+   "id": "YOGIRAJ",
+   "symbol": "YOGIRAJ",
    "series": "SME",
-   "name": "Shree Balajee Tapes and Packaging Limited",
+   "name": "Yogiraj Powertech Limited",
    "type": "SME",
-   "open": "2026-12-04",
-   "close": "2026-12-08",
-   "listing": "2026-12-11",
-   "priceLow": 114.0,
-   "priceHigh": 114.0,
-   "issuePrice": 114.0,
-   "lot": 1200,
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 81.0,
+   "priceHigh": 81.0,
+   "issuePrice": 81.0,
+   "lot": 1600,
    "subscription": {
-    "total": 0.24
+    "total": 0.04
    },
-   "subscriptionUpdated": "2026-12-08T19:00:00+05:30",
-   "registrar": "Mas Services Limited",
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
    "status": "closed"
   },
   {
@@ -175,26 +150,6 @@
    },
    "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Mufg Intime India Private Limited",
-   "status": "closed"
-  },
-  {
-   "id": "YOGIRAJ",
-   "symbol": "YOGIRAJ",
-   "series": "SME",
-   "name": "Yogiraj Powertech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 81.0,
-   "priceHigh": 81.0,
-   "issuePrice": 81.0,
-   "lot": 1600,
-   "subscription": {
-    "total": 0.04
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
    "status": "closed"
   },
   {
