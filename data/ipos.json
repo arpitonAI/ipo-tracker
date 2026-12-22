@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-21T21:36:19+00:00",
+ "generated": "2026-12-22T03:11:27+00:00",
  "ipos": [
   {
    "id": "ANJALILAB",
@@ -124,26 +124,6 @@
    "status": "closed"
   },
   {
-   "id": "SFABTECH",
-   "symbol": "SFABTECH",
-   "series": "SME",
-   "name": "Shreyas Fabtech Limited",
-   "type": "SME",
-   "open": "2026-12-07",
-   "close": "2026-12-09",
-   "listing": "2026-12-14",
-   "priceLow": 66.0,
-   "priceHigh": 70.0,
-   "issuePrice": 70.0,
-   "lot": 2000,
-   "subscription": {
-    "total": 2.01
-   },
-   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
-   "registrar": "Mufg Intime India Private Limited",
-   "status": "closed"
-  },
-  {
    "id": "YOGIRAJ",
    "symbol": "YOGIRAJ",
    "series": "SME",
@@ -161,6 +141,26 @@
    },
    "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
+   "status": "closed"
+  },
+  {
+   "id": "SFABTECH",
+   "symbol": "SFABTECH",
+   "series": "SME",
+   "name": "Shreyas Fabtech Limited",
+   "type": "SME",
+   "open": "2026-12-07",
+   "close": "2026-12-09",
+   "listing": "2026-12-14",
+   "priceLow": 66.0,
+   "priceHigh": 70.0,
+   "issuePrice": 70.0,
+   "lot": 2000,
+   "subscription": {
+    "total": 2.01
+   },
+   "subscriptionUpdated": "2026-12-09T19:00:00+05:30",
+   "registrar": "Mufg Intime India Private Limited",
    "status": "closed"
   },
   {
@@ -188,10 +188,10 @@
    "type": "SME",
    "open": "2026-12-15",
    "close": "2026-12-17",
-   "listing": null,
+   "listing": "2026-12-22",
    "priceLow": 112.0,
    "priceHigh": 118.0,
-   "issuePrice": null,
+   "issuePrice": 118.0,
    "lot": 1200,
    "subscription": {
     "total": 0.31
@@ -208,10 +208,10 @@
    "type": "SME",
    "open": "2026-12-15",
    "close": "2026-12-17",
-   "listing": null,
+   "listing": "2026-12-22",
    "priceLow": 184.0,
    "priceHigh": 194.0,
-   "issuePrice": null,
+   "issuePrice": 194.0,
    "lot": 600,
    "subscription": {
     "total": 0.3
