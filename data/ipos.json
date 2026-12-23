@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-23T00:16:15+00:00",
+ "generated": "2026-12-23T06:59:07+00:00",
  "ipos": [
   {
    "id": "ECOFUEL",
@@ -17,7 +17,7 @@
    "subscription": {
     "total": 0.34
    },
-   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-23T12:24:00+05:30",
    "registrar": "Skyline Financial Services Private Limited ",
    "status": "open"
   },
@@ -35,13 +35,13 @@
    "lot": 110,
    "subscription": {
     "qib": 0.74,
-    "nii": 0.27,
-    "bhni": 0.35,
-    "shni": 0.12,
-    "retail": 0.51,
-    "total": 0.53
+    "nii": 0.36,
+    "bhni": 0.39,
+    "shni": 0.3,
+    "retail": 0.82,
+    "total": 0.7
    },
-   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-23T12:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -60,14 +60,14 @@
    "lot": 153,
    "subscription": {
     "qib": 0.0,
-    "nii": 0.1,
-    "bhni": 0.07,
-    "shni": 0.15,
-    "retail": 0.4,
-    "employee": 1.54,
-    "total": 0.1
+    "nii": 0.17,
+    "bhni": 0.13,
+    "shni": 0.26,
+    "retail": 0.69,
+    "employee": 1.89,
+    "total": 0.17
    },
-   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-23T12:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -86,13 +86,13 @@
    "lot": 105,
    "subscription": {
     "qib": 1.34,
-    "nii": 0.64,
-    "bhni": 0.75,
-    "shni": 0.41,
-    "retail": 0.48,
-    "total": 0.76
+    "nii": 1.72,
+    "bhni": 2.04,
+    "shni": 1.09,
+    "retail": 1.03,
+    "total": 1.26
    },
-   "subscriptionUpdated": "2026-12-22T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-23T12:24:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
