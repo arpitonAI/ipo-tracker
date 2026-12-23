@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-23T09:25:05+00:00",
+ "generated": "2026-12-23T18:26:36+00:00",
  "ipos": [
   {
    "id": "ECOFUEL",
@@ -17,7 +17,7 @@
    "subscription": {
     "total": 0.34
    },
-   "subscriptionUpdated": "2026-12-23T14:51:00+05:30",
+   "subscriptionUpdated": "2026-12-23T19:00:00+05:30",
    "registrar": "Skyline Financial Services Private Limited ",
    "status": "open"
   },
@@ -35,13 +35,13 @@
    "lot": 110,
    "subscription": {
     "qib": 1.0,
-    "nii": 0.49,
-    "bhni": 0.49,
-    "shni": 0.48,
-    "retail": 1.0,
-    "total": 0.89
+    "nii": 0.61,
+    "bhni": 0.56,
+    "shni": 0.7,
+    "retail": 1.18,
+    "total": 1.01
    },
-   "subscriptionUpdated": "2026-12-23T14:51:00+05:30",
+   "subscriptionUpdated": "2026-12-23T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -60,14 +60,14 @@
    "lot": 153,
    "subscription": {
     "qib": 0.0,
-    "nii": 0.23,
-    "bhni": 0.18,
-    "shni": 0.34,
-    "retail": 0.84,
-    "employee": 2.07,
-    "total": 0.22
+    "nii": 0.29,
+    "bhni": 0.24,
+    "shni": 0.41,
+    "retail": 0.94,
+    "employee": 2.16,
+    "total": 0.25
    },
-   "subscriptionUpdated": "2026-12-23T14:51:00+05:30",
+   "subscriptionUpdated": "2026-12-23T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -85,14 +85,14 @@
    "issueSizeShares": 20895523.0,
    "lot": 105,
    "subscription": {
-    "qib": 1.83,
-    "nii": 2.89,
-    "bhni": 3.43,
-    "shni": 1.82,
-    "retail": 1.48,
-    "total": 1.88
+    "qib": 1.92,
+    "nii": 4.39,
+    "bhni": 5.23,
+    "shni": 2.7,
+    "retail": 1.91,
+    "total": 2.44
    },
-   "subscriptionUpdated": "2026-12-23T14:51:00+05:30",
+   "subscriptionUpdated": "2026-12-23T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
