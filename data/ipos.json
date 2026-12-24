@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-24T00:05:46+00:00",
+ "generated": "2026-12-24T07:13:50+00:00",
  "ipos": [
   {
    "id": "KBUILD",
@@ -16,13 +16,13 @@
    "lot": 110,
    "subscription": {
     "qib": 1.0,
-    "nii": 0.61,
-    "bhni": 0.56,
-    "shni": 0.7,
-    "retail": 1.18,
-    "total": 1.01
+    "nii": 1.95,
+    "bhni": 1.42,
+    "shni": 3.0,
+    "retail": 2.9,
+    "total": 2.16
    },
-   "subscriptionUpdated": "2026-12-23T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-24T12:39:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -40,15 +40,15 @@
    "issueSizeShares": 204458873.0,
    "lot": 153,
    "subscription": {
-    "qib": 0.0,
-    "nii": 0.29,
-    "bhni": 0.24,
-    "shni": 0.41,
-    "retail": 0.94,
-    "employee": 2.16,
-    "total": 0.25
+    "qib": 0.13,
+    "nii": 0.55,
+    "bhni": 0.44,
+    "shni": 0.78,
+    "retail": 1.54,
+    "employee": 2.82,
+    "total": 0.5
    },
-   "subscriptionUpdated": "2026-12-23T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-24T12:39:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -66,14 +66,14 @@
    "issueSizeShares": 20895523.0,
    "lot": 105,
    "subscription": {
-    "qib": 1.92,
-    "nii": 4.39,
-    "bhni": 5.23,
-    "shni": 2.7,
-    "retail": 1.91,
-    "total": 2.44
+    "qib": 2.08,
+    "nii": 21.6,
+    "bhni": 23.81,
+    "shni": 17.2,
+    "retail": 5.89,
+    "total": 8.17
    },
-   "subscriptionUpdated": "2026-12-23T17:00:00+05:30",
+   "subscriptionUpdated": "2026-12-24T12:39:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
