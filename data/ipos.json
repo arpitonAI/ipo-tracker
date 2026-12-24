@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-23T19:30:38+00:00",
+ "generated": "2026-12-24T00:05:46+00:00",
  "ipos": [
   {
    "id": "KBUILD",
@@ -158,10 +158,10 @@
    "type": "SME",
    "open": "2026-12-17",
    "close": "2026-12-21",
-   "listing": null,
+   "listing": "2026-12-24",
    "priceLow": 114.0,
    "priceHigh": 120.0,
-   "issuePrice": null,
+   "issuePrice": 120.0,
    "lot": 1200,
    "subscription": {
     "total": 0.79
