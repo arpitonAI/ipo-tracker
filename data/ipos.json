@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-25T18:06:03+00:00",
+ "generated": "2026-12-25T19:15:09+00:00",
  "ipos": [
   {
    "id": "CONCEPTIA",
@@ -16,23 +16,6 @@
    "lot": 1600,
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "upcoming"
-  },
-  {
-   "id": "ACOL",
-   "symbol": "ACOL",
-   "series": "SME",
-   "name": "Aditya Creative Ornaments Limited",
-   "type": "SME",
-   "open": "2026-12-09",
-   "close": "2026-12-11",
-   "listing": "2026-12-16",
-   "priceLow": 101.0,
-   "priceHigh": 106.0,
-   "issuePrice": 106.0,
-   "lot": 1200,
-   "subscriptionUpdated": "2026-12-11T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "closed"
   },
   {
    "id": "ADD",
