@@ -110,3 +110,75 @@ main:has(.tgrid){padding-left:8px;padding-right:8px}
 .ckgrp{font-size:13px;font-weight:700;color:var(--mut);margin:6px 2px 0}
 .ckname b{overflow-wrap:anywhere;white-space:normal}
 .ckrow.noapp{padding-left:10px}
+
+/* Full-screen Narada-style allotment checker (v23) */
+.ckpage{min-width:0}
+.cktop{display:flex;align-items:center;gap:10px;margin:-4px 0 8px}
+.ckback{border:0;background:none;color:var(--ac);font-weight:700;padding:6px 4px;min-height:44px;font-size:16px}
+.ckttl{font-size:19px;font-weight:700}
+.ckintro{margin:0 4px 10px}
+.ckq{width:100%;margin-bottom:6px}
+.cksec{margin:16px 4px 2px;font-size:16px;display:flex;align-items:center;gap:8px}
+.cksecn{font-size:12px;font-weight:700;background:var(--bd);border-radius:99px;padding:1px 8px}
+.cksecsub{margin:0 4px 8px;font-size:13px}
+.ckipo{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:12px;margin-bottom:8px;min-height:64px}
+.ckipo.hot{border-color:#f59e0b}
+.ckipob{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.ckipon{font-weight:700;font-size:16px;line-height:1.3;white-space:normal;overflow-wrap:anywhere}
+.ckipon.big{font-size:19px}
+.ckipom{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:13px;color:var(--mut)}
+.ckipox{min-width:0}
+.ckpend{color:#b45309;font-weight:700}
+.ckrpill{display:inline-block;font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;background:color-mix(in srgb,var(--ac) 12%,transparent);color:var(--ac);border:1px solid transparent;white-space:normal}
+.ckrpill.unk{background:#fffbeb;color:#92400e;border-color:#f59e0b}
+button.ckrpill.btn{min-height:36px;padding:4px 12px;font-size:13px;border-color:color-mix(in srgb,var(--ac) 35%,transparent)}
+.ckgo{flex:none;font-weight:700;font-size:14px;color:var(--ac);border:1px solid var(--ac);border-radius:99px;padding:7px 12px;white-space:nowrap}
+.ckgo.pri{background:var(--ac);color:#fff}
+.ckmanual{text-align:center;margin:14px 0 4px}
+.ckhead{border-top:4px solid var(--ac)}
+.ckheadr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:8px}
+.ckdate{font-size:13px}
+.ckregs{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--bd)}
+.ckpage .ckchips{margin:10px 0 0}
+.ckpage .ckchip{min-height:40px;flex:1 1 auto}
+.cknote2{border-color:#f59e0b;background:#fffbeb;color:#92400e;font-size:14px}
+.ckunlock p{margin:6px 0}
+.ckprogcard .ckprogrow{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
+.ckprogcard .ckprogrow b{color:var(--ac)}
+.ckbar2{height:10px;border-radius:99px;background:var(--bd);overflow:hidden;margin-bottom:8px}
+.ckbar2>div{height:100%;background:var(--ac);border-radius:99px;transition:width .35s ease}
+.cksum3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:4px 0 6px}
+.ckt{border-radius:14px;padding:10px 6px;text-align:center;border:1px solid var(--bd);background:var(--card);min-width:0}
+.ckt b{display:block;font-size:28px;line-height:1.1}
+.ckt span{display:block;font-size:13px;font-weight:600;margin-top:2px}
+.ckt small{display:block;font-size:12px;color:var(--mut);margin-top:1px}
+.ckt.ok{background:color-mix(in srgb,var(--g) 10%,var(--card));border-color:color-mix(in srgb,var(--g) 40%,transparent)}.ckt.ok b{color:var(--g)}
+.ckt.no{background:color-mix(in srgb,var(--r) 7%,var(--card));border-color:color-mix(in srgb,var(--r) 30%,transparent)}.ckt.no b{color:var(--r)}
+.ckt.nf b{color:var(--mut)}
+.ckmeta{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:2px 4px 4px;font-size:13px}
+.ckmeta .mut{min-width:0;overflow-wrap:anywhere}
+.ckpage .cklist{max-height:none;overflow:visible;gap:8px}
+.ckpage .ckgrp{font-size:14px;margin:10px 2px 2px}
+.ckgrp.ok{color:var(--g)}.ckgrp.no{color:var(--r)}
+.ckpage .ckrow{align-items:center;padding:10px 12px;border-left-width:4px;background:var(--card);border-color:var(--bd)}
+.ckrow.gok{border-left-color:var(--g)}.ckrow.gno{border-left-color:color-mix(in srgb,var(--r) 55%,var(--bd))}.ckrow.gnf{border-left-color:var(--bd)}
+.ckpage .ckrow input[type=checkbox]{width:22px;height:22px;margin:0;accent-color:var(--ac)}
+.ckpage .ckname{font-weight:700;font-size:16px;line-height:1.3;white-space:normal;overflow-wrap:anywhere;display:block}
+.ckb{display:inline-block;font-size:13px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--bg)}
+.ckb.ok{color:var(--g);background:color-mix(in srgb,var(--g) 12%,transparent)}
+.ckb.no{color:var(--r);background:color-mix(in srgb,var(--r) 9%,transparent)}
+.ckb.nf{color:var(--mut)}
+.ckb.fl{color:#b45309;background:#fffbeb}
+.ckgap{margin-top:8px}
+.ckmrow{border-top:1px solid #f59e0b55;padding:8px 0}
+.ckmname{font-weight:600;overflow-wrap:anywhere}
+.ckmadd{display:flex;gap:6px;margin-top:6px}
+.ckmadd .ckpan{flex:1;min-width:0;text-transform:uppercase;letter-spacing:.06em}
+.ckmadd button{flex:none}
+.ckmissbox button{margin-top:6px}
+.ckfoot{gap:10px}
+.ckfootl{min-width:0;font-size:14px;display:flex;flex-direction:column;align-items:flex-start}
+.ckfoot .pri{flex:none;font-size:16px;min-height:48px;padding:8px 18px}
+.ckpage select{width:100%}
+
+body:has(.ckfoot){padding-bottom:190px}

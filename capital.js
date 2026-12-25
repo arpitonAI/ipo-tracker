@@ -31,13 +31,13 @@ function acctUse(acctId,exceptIpo){return db.apps.filter(a=>a.acct===acctId&&a.i
 function capitalCards(){const bl=db.apps.reduce((s,a)=>s+blocked(a),0),td=db.apps.reduce((s,a)=>s+tied(a),0),pool=+pref('pool')||0,av=pool-bl-td;
 const per={};db.apps.forEach(a=>{const b=blocked(a);if(b)per[a.ipo]=(per[a.ipo]||0)+b});
 const tiedPer={};db.apps.forEach(a=>{const t=tied(a);if(t)tiedPer[a.ipo]=(tiedPer[a.ipo]||0)+t});
-return`<div class="btns"><button class="pri big2" id="bulk">➕ Apply to IPO</button><button class="pri big2" id="allotb">🎯 Enter allotment</button></div>
+return`<div class="btns"><button class="pri big2" id="bulk">➕ Apply to IPO</button><button class="pri big2" id="ckhome">🔍 Check allotment</button></div>
 <div class="card"><div class="row"><b>💰 Capital</b><button id="pool">${pool?'Pool '+inr(pool)+' ✏️':'Set capital pool'}</button></div>
 <div class="grid"><div class="stat">Blocked<b>${inr(bl)}</b></div><div class="stat">In allotted shares<b>${inr(td)}</b></div>
 ${pool?`<div class="stat">Available<b class="${av>=0?'pos':'neg'}">${inr(av)}</b></div><div class="stat">bHNI @ ₹10L<b>${Math.max(0,Math.floor(av/1e6))} acct${Math.floor(av/1e6)===1?'':'s'}</b></div>`:''}</div>
 ${Object.keys(per).length?`<div class="mut" style="margin-top:6px">Blocked per IPO</div>`+Object.entries(per).sort((a,b)=>b[1]-a[1]).map(([i,v])=>`<div class="row"><span>${esc(ipo(i).name)}${pendOf(i).length&&overdue(ipo(i))?` <span class="warn">⚠️ ${pendOf(i).length} pending past allotment</span>`:''}</span><b>${inr(v)}</b></div>`).join(''):''}
 ${Object.keys(tiedPer).length?`<div class="mut" style="margin-top:6px">Held shares (until marked sold)</div>`+Object.entries(tiedPer).map(([i,v])=>`<div class="row"><span>${esc(ipo(i).name)}${pendOf(i).length&&overdue(ipo(i))?` <span class="warn">⚠️ ${pendOf(i).length} pending past allotment</span>`:''}</span><b>${inr(v)}</b></div>`).join(''):''}</div>`}
-function bindCapital(){const b=$('#bulk');if(b)b.onclick=()=>openApply();const ab=$('#allotb');if(ab)ab.onclick=()=>openAllot();const p=$('#pool');if(p)p.onclick=()=>{const v=prompt('Total capital pool (₹), blank to clear',pref('pool')||'');if(v===null)return;
+function bindCapital(){const b=$('#bulk');if(b)b.onclick=()=>openApply();const ab=$('#ckhome');if(ab)ab.onclick=()=>openCheckerHome();const p=$('#pool');if(p)p.onclick=()=>{const v=prompt('Total capital pool (₹), blank to clear',pref('pool')||'');if(v===null)return;
 setPref('pool',String(v).replace(/[^0-9.]/g,''));render()}}
 function markSold(aid){const a=db.apps.find(x=>x.id===aid);if(!a)return;const v=prompt(`Sell price per share for ${a.shares} shares (₹)`,a.sell||a.listp||'');if(v===null||!+v)return;
 a.sell=String(+v);a.sold='yes';save();toast('Marked sold · capital freed');render()}
