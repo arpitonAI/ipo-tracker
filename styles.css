@@ -96,3 +96,17 @@ main:has(.tgrid){padding-left:8px;padding-right:8px}
 .ckinfo{flex:1;min-width:0}
 .ckname{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:14px;line-height:1.25}
 .ckst{font-size:13px;margin-top:2px}
+
+.ckbar{display:flex;gap:8px;align-items:center;margin:8px 0 4px}.ckbar .ckreg{flex:1;min-width:0}.ckbar button{flex:0 0 auto;white-space:nowrap}
+.ckchips{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 2px}.ckchip{min-height:36px;padding:6px 12px;border-radius:99px;font-size:14px}
+.ckchip.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+.cknote{margin:6px 0}
+.ckmissbox{margin:8px 0;padding:6px 10px;border:1px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:10px;font-size:13px}
+.ckmissbox summary{cursor:pointer;font-weight:600;min-height:28px}.ckmissbox .ckmiss{color:inherit;flex-direction:column;gap:2px}.ckmissbox button{margin-top:6px;min-height:36px;padding:6px 10px}
+.cksum{display:flex;gap:6px;flex-wrap:wrap;padding:0;background:none}
+.cksb{flex:1 1 90px;min-width:0;padding:8px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);text-align:center}
+.cksb b{display:block;font-size:18px}.cksb span{display:block;font-size:12px;color:var(--mut)}
+.cksb.ok b{color:var(--g)}.cksb.no b{color:var(--r)}
+.ckgrp{font-size:13px;font-weight:700;color:var(--mut);margin:6px 2px 0}
+.ckname b{overflow-wrap:anywhere;white-space:normal}
+.ckrow.noapp{padding-left:10px}
