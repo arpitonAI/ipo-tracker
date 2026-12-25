@@ -81,3 +81,18 @@ main:has(.tgrid){padding-left:8px;padding-right:8px}
 .unm{margin:8px 0;padding:8px 10px;border:1px solid #f59e0b;background:#fffbeb;border-radius:10px}
 .unm select{flex:1;min-width:0}.unm .xs,.unm .pri.xs{padding:6px 10px;min-height:36px}
 .warn{color:#b45309;font-size:12px;white-space:nowrap}
+
+/* In-app allotment checker modal */
+.ckbtn{width:100%;margin:4px 0 6px}
+.ckopt{margin:8px 0;font-size:14px}
+.ckwarn{margin:8px 0;padding:8px 10px;border:1px solid #f59e0b;background:#fffbeb;border-radius:10px;font-size:13px}
+.ckmiss{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:4px;font-weight:500}
+.ckprog{margin:12px 0 6px;padding:12px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:10px;font-weight:600;color:#0f766e}
+.cksum{font-size:13px;margin:4px 0 8px;padding:8px 10px;background:#f8fafc;border-radius:8px}
+.cklist{max-height:46vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.ckrow{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;margin:0}
+.ckrow.dis{opacity:.75;background:#f8fafc}
+.ckrow input[type=checkbox]{width:20px;height:20px;margin-top:2px;flex:0 0 auto}
+.ckinfo{flex:1;min-width:0}
+.ckname{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:14px;line-height:1.25}
+.ckst{font-size:13px;margin-top:2px}

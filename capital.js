@@ -93,14 +93,14 @@ return`<div><b>${k}</b> of ${L.length} allotted · ${sh} sh<div class="mut">Debi
 function renderAllot(v){const ips=[...db.ipos].filter(p=>db.apps.some(a=>a.ipo===p.id)).sort((a,b)=>(b.close||'').localeCompare(a.close||''));
 const p=AL.ipo?ipo(AL.ipo):null,L=p?db.apps.filter(a=>a.ipo===AL.ipo).sort((a,b)=>cmpN(acc(a.acct).name,acc(b.acct).name)):[];
 let h=`<div class="card"><label>IPO</label><select id="ali"><option value="">Choose IPO…</option>${ips.map(q=>`<option value="${q.id}"${q.id===AL.ipo?' selected':''}>${esc(q.name)}</option>`).join('')}</select>
-${p?`<div class="mut">Lot ${esc(p.lot)} · issue price ₹${esc(issuePx(p,''))}${+p.finalPx?' (final)':' (upper band)'}${+p.empDisc?' · emp. ₹'+esc(issuePx(p,'Employee')):''}</div><div class="mut">Enter shares allotted. Blank = pending.</div>${L.some(a=>AL.v[a.id]===''||AL.v[a.id]==null)?`<div class="btns"><button id="alrest">❌ Mark all blank as Not allotted</button></div>`:''}`:''}</div>`;
+${p?`<div class="mut">Lot ${esc(p.lot)} · issue price ₹${esc(issuePx(p,''))}${+p.finalPx?' (final)':' (upper band)'}${+p.empDisc?' · emp. ₹'+esc(issuePx(p,'Employee')):''}</div><div class="mut">Enter shares allotted. Blank = pending.</div><div class="btns"><button class="pri" id="alchk">🔍 Check allotments</button>${L.some(a=>AL.v[a.id]===''||AL.v[a.id]==null)?`<button id="alrest">❌ Mark all blank as Not allotted</button>`:''}</div>`:''}</div>`;
 if(p)h+=L.map(a=>{const c=alCalc(a),lot=+p.lot||0;return`<div class="card alrow" data-row="${a.id}"><div class="row"><b>${esc(acc(a.acct).name)}</b><span class="badge">${esc(a.cat)}</span></div>
 <div class="mut">${a.lots} lot(s) · ${c.max} sh · applied ${inr(c.ap)}</div>
 <div class="alin"><input type="number" inputmode="numeric" min="0" max="${c.max}" step="1" placeholder="Shares" data-sh="${a.id}" value="${esc(AL.v[a.id])}"><button data-q="${a.id}" data-n="0">0</button><button data-q="${a.id}" data-n="${lot}">1 lot</button></div>
 <div class="mut" data-out="${a.id}">${alOut(c)}</div></div>`}).join('')+`<div class="apfoot" id="alf">${alFoot(L)}</div>`;
 v.innerHTML=h;$('#ali').onchange=e=>{AL.ipo=e.target.value;if(AL.ipo)initAllot();render()};if(!p)return;
 const upd=id=>{const a=db.apps.find(x=>x.id===id);v.querySelector(`[data-out="${id}"]`).innerHTML=alOut(alCalc(a));$('#alf').innerHTML=alFoot(L);bindS()};
-const rb=$('#alrest');if(rb)rb.onclick=()=>{L.forEach(a=>{if(AL.v[a.id]===''||AL.v[a.id]==null)AL.v[a.id]='0'});render()};
+const cb=$('#alchk');if(cb)cb.onclick=()=>openChecker(AL.ipo);const rb=$('#alrest');if(rb)rb.onclick=()=>{L.forEach(a=>{if(AL.v[a.id]===''||AL.v[a.id]==null)AL.v[a.id]='0'});render()};
 v.querySelectorAll('[data-sh]').forEach(e=>e.oninput=()=>{AL.v[e.dataset.sh]=e.value.trim();upd(e.dataset.sh)});
 v.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>{AL.v[b.dataset.q]=b.dataset.n;v.querySelector(`[data-sh="${b.dataset.q}"]`).value=b.dataset.n;upd(b.dataset.q)});
 const bindS=()=>{$('#alsave').onclick=()=>{let n=0;L.forEach(a=>{const c=alCalc(a);if(c.bad)return;
@@ -119,7 +119,7 @@ if(L.some(a=>a.allot==='Awaiting'))return'Closed · awaiting allotment';return p
 const overdue=p=>{const d=estAllot(p);return!!d&&d<=today()};
 const pendOf=pid=>db.apps.filter(a=>a.ipo===pid&&a.allot==='Awaiting'&&a.mandate!=='Rejected');
 function pendPrompt(p){const P=pendOf(p.id);if(!P.length||!overdue(p))return'';
-return`<button class="pend" data-pend="${p.id}">⏳ <b>${P.length} pending</b> · allotment was due ${fd(estAllot(p))} · tap to mark</button>`}
+return`<button class="pend" data-pend="${p.id}">⏳ <b>${P.length} pending</b> · allotment was due ${fd(estAllot(p))} · tap to mark</button><button class="pri ckbtn" data-ckipo="${p.id}">🔍 Check allotments</button>`}
 function ipoSumCard(p,pre,inner){const L=db.apps.filter(a=>a.ipo===p.id);if(!L.length)return'';const k=pre+p.id;
 const cats=[...new Set(L.map(a=>a.cat))].sort(catSort);
 const bl=L.reduce((s,a)=>s+blocked(a),0),ap=L.reduce((s,a)=>s+amt(a),0),known=L.filter(a=>a.allot!=='Awaiting'),got=L.filter(a=>a.allot==='Allotted');
@@ -138,7 +138,7 @@ const act=p=>(!p.close||p.close>=t)||db.apps.some(a=>a.ipo===p.id&&a.allot==='Aw
 const A=P.filter(act).sort((a,b)=>(a.close||'9').localeCompare(b.close||'9')),Z=P.filter(p=>!act(p)).sort((a,b)=>(b.close||'').localeCompare(a.close||''));
 if(!P.length)return'';return`<h3 class="sec">Applications by IPO</h3>${A.map(p=>ipoSumCard(p,'d:')).join('')||'<div class="card mut">No active IPOs</div>'}
 ${Z.length?`<div class="ban card${XS.has('past')?' open':''}" data-x="past"><div class="banh"><b>Past IPOs (${Z.length})</b><span class="car">▸</span></div><div class="banb">${Z.map(p=>ipoSumCard(p,'d:')).join('')}</div></div>`:''}`}
-function bindBan(v){bindUnmatched(v);v.querySelectorAll('[data-pend]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();openAllot(b.dataset.pend)});v.querySelectorAll('[data-open]').forEach(e=>e.onclick=()=>openApply(e.dataset.open));v.querySelectorAll('[data-x]').forEach(e=>{e.querySelector('.banh').onclick=ev=>{ev.stopPropagation();const k=e.dataset.x;e.classList.toggle('open');e.classList.contains('open')?XS.add(k):XS.delete(k);xsave()}})}
+function bindBan(v){bindUnmatched(v);v.querySelectorAll('[data-pend]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();openAllot(b.dataset.pend)});v.querySelectorAll('[data-ckipo]').forEach(b=>b.onclick=ev=>{ev.stopPropagation();openChecker(b.dataset.ckipo)});v.querySelectorAll('[data-open]').forEach(e=>e.onclick=()=>openApply(e.dataset.open));v.querySelectorAll('[data-x]').forEach(e=>{e.querySelector('.banh').onclick=ev=>{ev.stopPropagation();const k=e.dataset.x;e.classList.toggle('open');e.classList.contains('open')?XS.add(k):XS.delete(k);xsave()}})}
 /* ---- Who applied tab ---- */
 function whoIpos(){const t=today(),P=db.ipos.filter(p=>db.apps.some(a=>a.ipo===p.id));const act=p=>(!p.close||p.close>=t)||db.apps.some(a=>a.ipo===p.id&&a.allot==='Awaiting');
 return[...P.filter(act).sort((a,b)=>(b.open||'').localeCompare(a.open||'')),...P.filter(p=>!act(p)).sort((a,b)=>(b.close||'').localeCompare(a.close||''))]}

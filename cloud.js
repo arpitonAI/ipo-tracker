@@ -62,6 +62,7 @@ function stop(){unsubs.forEach(u=>u());unsubs=[];reset();key=vault=rsaEnc=resEnc
 window.Cloud={
 state:()=>({ready:authReady,user:user&&{email:user.email,name:user.displayName},vault:!!vault,unlocked:!!(key&&vault),online:navigator.onLine,err}),
 dirty:queue,
+async idToken(){return user?user.getIdToken():null},
 async signIn(){err='';const p=new A.GoogleAuthProvider();p.setCustomParameters({prompt:'select_account'});
 // Popup only, and only from this direct tap: a redirect to authDomain (firebaseapp.com) lands its
 // session in partitioned third-party storage that github.io can't read, so it looks signed out.

@@ -1,0 +1,8 @@
+name = "ipo-allotment-checker"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://arpitonai.github.io"
+FIREBASE_PROJECT_ID = "ipo-tracker-arpit"
+ALLOWED_EMAIL = "arpit0491@gmail.com"
