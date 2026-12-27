@@ -856,7 +856,10 @@ export function computeAllotmentNetPricePaisa(
   return Math.max(0, pricePerSharePaisa - safeDiscount);
 }
 
-/** Computes total allotted value in integer paisa using exact integer arithmetic. */
+/**
+ * Computes total allotted value in integer paisa using exact integer arithmetic.
+ * Rejects unsafe integer multiplication rather than silently losing precision.
+ */
 export function computeAllotmentValuePaisa(
   shares: number,
   pricePerSharePaisa: number,
@@ -866,7 +869,11 @@ export function computeAllotmentValuePaisa(
     return 0;
   }
   const netPricePaisa = computeAllotmentNetPricePaisa(pricePerSharePaisa, discountPerSharePaisa);
-  return shares * netPricePaisa;
+  const valuePaisa = shares * netPricePaisa;
+  if (!Number.isSafeInteger(valuePaisa)) {
+    throw new RangeError("Allotment value exceeds Number.MAX_SAFE_INTEGER");
+  }
+  return valuePaisa;
 }
 
 /** Guard preventing preview apply while a batch check is running, empty, or stale. */
@@ -1041,44 +1048,96 @@ export function formatPanFreeAllotmentSummary(params: {
 }
 
 /**
- * Deterministic fingerprint binding a cached per-IPO allotment result to the exact IPO pricing,
- * quota discounts, saved-PAN investor population, and IPO application bid structure.
- * Any change to investors, saved PANs, applications, discounts, or IPO pricing produces a new
- * fingerprint so stale cached rows are automatically invalidated and never silently applied.
+ * Deterministic canonical JSON fingerprint binding a cached per-IPO allotment result to:
+ * - IPO identity, registrar & registrarOverride (selected registrar + company), pricing, lot size, and quota discounts
+ * - Saved-PAN investor population
+ * - Complete IPO application state (submitted/draft, allotmentStatus, allottedShares, Demat/bank, revision, and financial snapshot)
+ * Uses unambiguous JSON serialization (no delimiter collisions) so any relevant mutation invalidates
+ * cached previews and blocks Save until Refresh.
  */
 export function computeAllotmentCacheFingerprint(params: {
-  ipo: Pick<IpoRecord, "id" | "name" | "registrar" | "upperBandPaisa" | "finalIssuePricePaisa" | "lotSize" | "quotas">;
+  ipo: Pick<
+    IpoRecord,
+    "id" | "name" | "registrar" | "registrarOverride" | "upperBandPaisa" | "finalIssuePricePaisa" | "lotSize" | "quotas"
+  >;
   investors: ReadonlyArray<Pick<InvestorAccount, "id" | "fullName" | "maskedPan" | "panHash">>;
   applications: ReadonlyArray<ApplicationRecord>;
   panVault: ReadonlyMap<string, string>;
 }): string {
   const { ipo, investors, applications, panVault } = params;
   const price = ipo.finalIssuePricePaisa ?? ipo.upperBandPaisa;
-  const quotasPart = [
-    `e:${ipo.quotas.employee.enabled ? ipo.quotas.employee.discountPerSharePaisa : -1}`,
-    `s:${ipo.quotas.shareholder.enabled ? ipo.quotas.shareholder.discountPerSharePaisa : -1}`,
-    `p:${ipo.quotas.policyholder.enabled ? ipo.quotas.policyholder.discountPerSharePaisa : -1}`,
-  ].join(",");
+  const ov = ipo.registrarOverride;
 
-  const invPart = [...investors]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map((inv) => {
-      const pan = panVault.get(inv.id);
-      const hasPan = Boolean(pan && isValidPan(pan));
-      return `${inv.id}|${inv.fullName}|${inv.maskedPan}|${inv.panHash}|${hasPan ? 1 : 0}`;
-    })
-    .join(";");
+  const canonical = {
+    v: 2,
+    ipo: {
+      id: ipo.id,
+      name: ipo.name,
+      registrar: ipo.registrar,
+      registrarOverride: ov
+        ? {
+            registrar: ov.registrar,
+            companyId: ov.companyId,
+            companyName: ov.companyName,
+            ipoIdentity: ov.ipoIdentity,
+          }
+        : null,
+      price,
+      lotSize: ipo.lotSize,
+      quotas: {
+        employee: ipo.quotas.employee.enabled ? ipo.quotas.employee.discountPerSharePaisa : null,
+        shareholder: ipo.quotas.shareholder.enabled ? ipo.quotas.shareholder.discountPerSharePaisa : null,
+        policyholder: ipo.quotas.policyholder.enabled ? ipo.quotas.policyholder.discountPerSharePaisa : null,
+      },
+    },
+    investors: [...investors]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((inv) => {
+        const pan = panVault.get(inv.id);
+        return {
+          id: inv.id,
+          fullName: inv.fullName,
+          maskedPan: inv.maskedPan,
+          panHash: inv.panHash,
+          hasPan: Boolean(pan && isValidPan(pan)),
+        };
+      }),
+    applications: applications
+      .filter((a) => a.ipoId === ipo.id)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((a) => ({
+        id: a.id,
+        investorId: a.investorId,
+        dematId: a.dematId,
+        bankId: a.bankId,
+        category: a.category,
+        lots: a.lots,
+        revision: a.revision,
+        submitted: a.submitted,
+        allotmentStatus: a.allotmentStatus,
+        allottedShares: a.allottedShares,
+        allotmentCheckId: a.allotmentCheckId ?? null,
+        allotmentProvenance: a.allotmentProvenance ?? null,
+        cancelledPostBlock: Boolean(a.cancelledPostBlock),
+        snapshot: {
+          dematId: a.snapshot.dematId,
+          maskedDemat: a.snapshot.maskedDemat,
+          bankId: a.snapshot.bankId,
+          bankName: a.snapshot.bankName,
+          maskedBankAccount: a.snapshot.maskedBankAccount,
+          category: a.snapshot.category,
+          lots: a.snapshot.lots,
+          sharesApplied: a.snapshot.sharesApplied,
+          bidPricePerSharePaisa: a.snapshot.bidPricePerSharePaisa,
+          discountPerSharePaisa: a.snapshot.discountPerSharePaisa,
+          netBidPricePerSharePaisa: a.snapshot.netBidPricePerSharePaisa,
+          appliedAmountPaisa: a.snapshot.appliedAmountPaisa,
+          submittedAt: a.snapshot.submittedAt,
+        },
+      })),
+  };
 
-  const appPart = applications
-    .filter((a) => a.ipoId === ipo.id)
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map(
-      (a) =>
-        `${a.id}|${a.investorId}|${a.category}|${a.snapshot.sharesApplied}|${a.snapshot.discountPerSharePaisa}|${a.snapshot.netBidPricePerSharePaisa}`
-    )
-    .join(";");
-
-  return `v1:${ipo.id}:${price}:${ipo.lotSize}:${quotasPart}#I[${invPart}]#A[${appPart}]`;
+  return `v2:${JSON.stringify(canonical)}`;
 }
 
 export const STALE_CACHE_MINUTES = 15;

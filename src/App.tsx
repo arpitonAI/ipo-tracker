@@ -35,7 +35,7 @@ import {
   type V1Account,
   type V1Database,
 } from "./engine/migrate";
-import { computePanHash, isValidPan, maskPan, normalizePan } from "./engine/hash";
+import { normalizePan } from "./engine/hash";
 import { AllotmentCheckerSheet, type CachedIpoAllotmentResult } from "./components/AllotmentCheckerSheet";
 import {
   applyAllotmentPreviewToEngine,
@@ -52,7 +52,6 @@ import {
   shouldRunIdleAutoLock,
 } from "./services/rememberedPassphrase";
 import {
-  buildCloudVaultDocument,
   completeRedirectSignIn,
   SyncConflictError,
   decryptCloudVaultDocument,
@@ -75,7 +74,6 @@ import {
 import { fetchLiveIpoFeed, mergeLiveFeedIntoEngine, type ProposedTimelineChange } from "./services/ipoFeed";
 import {
   buildCleanLocalCache,
-  buildPendingPushCache,
   decryptLocalCacheSnapshot,
   getOrCreateLocalVaultKey,
   isLocalDeviceKeyPayload,
@@ -88,7 +86,7 @@ import {
   isVaultLockedForEdits,
   isCachePassphraseProtected,
   performVaultLockOrSignOut,
-  resolvePostBackupRestorePassphrase,
+
   verifyEncryptedPanPersistence,
   outboxFlushLeavesDirty,
 } from "./services/localState";
@@ -101,7 +99,16 @@ import {
 } from "./services/allotmentFeed";
 import { getFirebaseIdToken } from "./services/firebaseSync";
 import type { User } from "firebase/auth";
-import { decryptBackup, encryptBackup, MIN_PASSPHRASE_LENGTH } from "./engine/backup";
+import { encryptBackup, MIN_PASSPHRASE_LENGTH } from "./engine/backup";
+import {
+  runAppBackupRestoreFlow,
+  runAppCloudPullFlow,
+  runAppCloudPushFlow,
+  runAppLocalRestoreFlow,
+  runAppMigrateV1LocalFlow,
+  runAppSaveInvestorPanFlow,
+  runAppSetVaultPassphraseFlow,
+} from "./services/appVaultFlows";
 import {
   calculateLotAmountPaisa,
   calculateMainboardBounds,
@@ -386,9 +393,6 @@ export default function App({ clock }: AppProps = {}) {
       },
     })
   );
-
-  const persistRememberedPassphraseIfEnabled = (passphrase: string): Promise<boolean> =>
-    rememberControllerRef.current.persistIfEnabled(passphrase);
 
   const updateRememberDevice = (next: boolean) => {
     void rememberControllerRef.current.setPreference(next, syncPassphraseRef.current);
@@ -722,68 +726,50 @@ export default function App({ clock }: AppProps = {}) {
 
   // Real decrypt + validate + restore of the encrypted backup
   const handleRestoreBackup = async (raw: string) => {
-    if (!raw.trim()) {
-      setBackupStatus("Choose a backup .json file or paste its contents first.", true);
+    const res = await runAppBackupRestoreFlow({
+      raw,
+      restorePassphrase,
+      currentSyncPassphrase: syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+    });
+    if (!res.ok) {
+      setBackupStatus(res.error ?? "Restore failed.", true);
       return;
     }
-    try {
-      const snapshot = await decryptBackup(raw, restorePassphrase);
-      engine.restoreState(snapshot);
-      // Gemini Pass 3 note: a restored backup may not contain the open IPO / application,
-      // so clear the open workspace, sheets and row selections to avoid an empty view.
-      setActiveIpoId(null);
-      setSheetAppId(null);
-      setDetailAppId(null);
-      setBulkDelayError(null);
-      const reset = getPostRestoreUiReset();
-      setSelectedIds(reset.selectedIds);
-      setSelectMode(reset.selectMode);
-      setSummarySheetOpen(reset.summarySheetOpen);
-      setPlanErrors(reset.planErrors);
-      setHasUserData(true);
-      setLocalDirty(true);
-      setRestoreJsonText("");
-      setRestoreFileText("");
-      setRestoreFileName("");
-      // Pass 5 (Gemini cleanup): a valid offline backup restore resolves a passphrase-locked local
-      // vault, so clear the unlock gate and mark the startup restore done BEFORE persisting.
-      if (localRestoreNeededRef.current || localRestoreStateRef.current !== "done") {
-        setLocalRestoreNeeded(false);
-        setLocalRestoreError(null);
-        setLocalRestorePassphrase("");
-        localRestoreStateRef.current = "done";
-        setLocalRestoreTick((t) => t + 1);
-      }
-      // Gemini P0-3: when restoring an encrypted backup containing panVault (or on a fresh/locked
-      // device), promote the valid restorePassphrase into syncPassphrase BEFORE persisting so
-      // commitLocalMutation() saves under passphrase encryption instead of aborting.
-      const passPlan = resolvePostBackupRestorePassphrase({
-        currentSyncPassphrase: syncPassphraseRef.current,
-        restorePassphrase,
-        restoredHasSavedPans: engine.hasSavedPans(),
-        minLength: MIN_PASSPHRASE_LENGTH,
-      });
-      if (passPlan.shouldUpdate) {
-        setSyncPassphrase(passPlan.nextSyncPassphrase);
-        syncPassphraseRef.current = passPlan.nextSyncPassphrase;
-      }
-      setRestorePassphrase("");
-      setAllotmentCacheByIpo({});
-      const activePassForRemember = passPlan.shouldUpdate
-        ? passPlan.nextSyncPassphrase
-        : syncPassphraseRef.current;
-      if (activePassForRemember.length >= MIN_PASSPHRASE_LENGTH) {
-        await persistRememberedPassphraseIfEnabled(activePassForRemember);
-      }
-      // Gemini cleanup: a valid backup restore replaces local state, so drop any stale offline queue item.
-      clearOfflineOutbox();
-      void commitLocalMutation();
-      setBackupStatus(
-        `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
-      );
-    } catch (err) {
-      setBackupStatus(err instanceof Error ? err.message : "Restore failed.", true);
+    setActiveIpoId(null);
+    setSheetAppId(null);
+    setDetailAppId(null);
+    setBulkDelayError(null);
+    const reset = getPostRestoreUiReset();
+    setSelectedIds(reset.selectedIds);
+    setSelectMode(reset.selectMode);
+    setSummarySheetOpen(reset.summarySheetOpen);
+    setPlanErrors(reset.planErrors);
+    setHasUserData(true);
+    setLocalDirty(true);
+    setRestoreJsonText("");
+    setRestoreFileText("");
+    setRestoreFileName("");
+    if (localRestoreNeededRef.current || localRestoreStateRef.current !== "done") {
+      setLocalRestoreNeeded(false);
+      setLocalRestoreError(null);
+      setLocalRestorePassphrase("");
+      localRestoreStateRef.current = "done";
+      setLocalRestoreTick((t) => t + 1);
     }
+    if (res.updatedSyncPassphrase) {
+      setSyncPassphrase(res.updatedSyncPassphrase);
+      syncPassphraseRef.current = res.updatedSyncPassphrase;
+    }
+    setRestorePassphrase("");
+    clearOfflineOutbox();
+    void commitLocalMutation();
+    setBackupStatus(
+      `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
+    );
   };
 
   // Live Firebase Auth & multi-device encrypted Firestore vault sync
@@ -1110,30 +1096,35 @@ export default function App({ clock }: AppProps = {}) {
       setLocalRestoreTick((t) => t + 1);
       return;
     }
-    try {
-      const snap = await decryptLocalCacheSnapshot(cached, localRestorePassphrase);
-      engine.restoreState(snap);
-      setAllotmentCacheByIpo({});
-      updateBaseRevision(cached.baseRevision);
-      updateDirty(cached.dirty);
-      setHasUserData(true);
-      setLocalRestoreNeeded(false);
-      setLocalRestoreError(null);
-      localRestoreStateRef.current = "done";
-      if (localRestorePassphrase.length >= MIN_PASSPHRASE_LENGTH) {
-        if (!syncPassphraseRef.current) {
-          setSyncPassphrase(localRestorePassphrase);
-          syncPassphraseRef.current = localRestorePassphrase;
-        }
-        await persistRememberedPassphraseIfEnabled(localRestorePassphrase);
-      }
-      setLocalRestorePassphrase("");
-      setLocalRestoreTick((t) => t + 1);
-      refresh();
-      notify(`Restored saved data from this device: ${engine.applications.size} applications, ${engine.investors.size} investors.`);
-    } catch {
-      setLocalRestoreError("Could not decrypt the saved data on this device. Check the vault passphrase.");
+    const res = await runAppLocalRestoreFlow({
+      cached,
+      passphrase: localRestorePassphrase,
+      currentSyncPassphrase: syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+    });
+    if (!res.ok) {
+      setLocalRestoreError(
+        res.error ?? "Could not decrypt the saved data on this device. Check the vault passphrase."
+      );
+      return;
     }
+    updateBaseRevision(cached.baseRevision);
+    updateDirty(cached.dirty);
+    setHasUserData(true);
+    setLocalRestoreNeeded(false);
+    setLocalRestoreError(null);
+    localRestoreStateRef.current = "done";
+    if (res.promotedSyncPassphrase) {
+      setSyncPassphrase(res.promotedSyncPassphrase);
+      syncPassphraseRef.current = res.promotedSyncPassphrase;
+    }
+    setLocalRestorePassphrase("");
+    setLocalRestoreTick((t) => t + 1);
+    refresh();
+    notify(`Restored saved data from this device: ${engine.applications.size} applications, ${engine.investors.size} investors.`);
   };
   const handleGoogleSignIn = async () => {
     try {
@@ -1251,76 +1242,47 @@ export default function App({ clock }: AppProps = {}) {
       setSyncMessage("Conflict detected — resolve by choosing Keep Cloud or Keep Local.");
       return;
     }
-    try {
-      setSyncStatus("syncing");
-      const vaultDoc = await buildCloudVaultDocument({
-        snapshot: engine.exportState(),
-        passphrase: syncPassphrase,
-        revision: nextRev,
-        deviceId,
-        nowIso: nowIso(),
-      });
-      // Before the transaction succeeds the cache stays DIRTY and keeps the last cloud-confirmed baseRevision.
-      await persistChainRef.current;
-      const cacheSaved = saveLocalEncryptedCache(
-        buildPendingPushCache({
-          baseRevision: localBaseRevisionRef.current,
-          attemptedRevision: vaultDoc.revision,
-          deviceId,
-          updatedAt: vaultDoc.updatedAt,
-          encryptedPayload: vaultDoc.encryptedPayload,
-          checksumSha256: vaultDoc.checksumSha256,
-        })
+    setSyncStatus("syncing");
+    updateDirty(true);
+    const pushRes = await runAppCloudPushFlow({
+      uid: authUser.uid,
+      engine,
+      passphrase: syncPassphrase,
+      nextRevision: nextRev,
+      expectedBaseRevision,
+      currentBaseRevision: localBaseRevisionRef.current,
+      deviceId,
+      nowIso: nowIso(),
+      isOnline: typeof navigator === "undefined" ? true : navigator.onLine,
+      awaitPendingLocalPersist: () => persistChainRef.current,
+      saveLocalCacheFn: saveLocalEncryptedCache,
+      saveOfflineOutboxFn: saveOfflineOutbox,
+      pushCloudVaultFn: pushCloudVault,
+      rememberController: rememberControllerRef.current,
+    });
+    if (!pushRes.ok) {
+      setSyncStatus(pushRes.conflict ? "conflict" : "error");
+      setSyncMessage(pushRes.error ?? "Cloud sync push failed.");
+      return;
+    }
+    if (pushRes.mode === "pending_offline" && pushRes.vaultDoc) {
+      setSyncStatus("pending_offline");
+      setSyncMessage(
+        `Offline: encrypted rev ${pushRes.vaultDoc.revision} queued and will sync automatically when back online.` +
+          (pushRes.cacheSaved ? "" : " Note: the local encrypted cache could not be saved (storage full or unavailable).")
       );
-      updateDirty(true);
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        const queued = saveOfflineOutbox({ uid: authUser.uid, vaultDoc, expectedBaseRevision, queuedAt: nowIso() });
-        if (!queued) {
-          setSyncStatus("error");
-          setSyncMessage(
-            "Offline and browser storage is full or unavailable, so this change could not be queued for sync. Export a local encrypted backup (.json) now so nothing is lost."
-          );
-          return;
-        }
-        await persistRememberedPassphraseIfEnabled(syncPassphrase);
-        setSyncStatus("pending_offline");
-        setSyncMessage(
-          `Offline: encrypted rev ${vaultDoc.revision} queued and will sync automatically when back online.` +
-            (cacheSaved ? "" : " Note: the local encrypted cache could not be saved (storage full or unavailable).")
-        );
-        return;
-      }
-      await pushCloudVault(authUser.uid, vaultDoc, expectedBaseRevision);
-      // Only now is the write confirmed: advance baseRevision and mark clean.
-      updateBaseRevision(vaultDoc.revision);
+      return;
+    }
+    if (pushRes.vaultDoc) {
+      updateBaseRevision(pushRes.vaultDoc.revision);
       updateDirty(false);
-      saveLocalEncryptedCache(
-        buildCleanLocalCache({
-          confirmedRevision: vaultDoc.revision,
-          deviceId,
-          updatedAt: vaultDoc.updatedAt,
-          encryptedPayload: vaultDoc.encryptedPayload,
-          checksumSha256: vaultDoc.checksumSha256,
-        })
-      );
       if (forceOverride) clearOfflineOutbox();
-      await persistRememberedPassphraseIfEnabled(syncPassphrase);
       setHasUserData(true);
       setSyncStatus("synced");
       setSyncMessage(
-        `Encrypted & synced to cloud (rev ${vaultDoc.revision}).` +
-          (cacheSaved ? "" : " Note: the local encrypted cache could not be saved (browser storage full or unavailable); export a backup file.")
+        `Encrypted & synced to cloud (rev ${pushRes.vaultDoc.revision}).` +
+          (pushRes.cacheSaved ? "" : " Note: the local encrypted cache could not be saved (browser storage full or unavailable); export a backup file.")
       );
-    } catch (err) {
-      if (err instanceof SyncConflictError) {
-        setSyncStatus("conflict");
-        setSyncMessage(
-          `Sync conflict: this device expected cloud rev ${err.expectedBaseRevision}, but the cloud is at rev ${err.actualCloudRevision}. Nothing was overwritten. Choose Keep Cloud, Keep Local, or Export Backup First.`
-        );
-        return;
-      }
-      setSyncStatus("error");
-      setSyncMessage(err instanceof Error ? err.message : "Cloud sync push failed.");
     }
   };
 
@@ -1334,100 +1296,93 @@ export default function App({ clock }: AppProps = {}) {
       setSyncMessage(`Enter your vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) to decrypt cloud data.`);
       return;
     }
-    try {
-      setSyncStatus("syncing");
-      const snap = await decryptCloudVaultDocument(cloudVaultDoc, syncPassphrase);
-      engine.restoreState(snap);
-      const reset = getPostRestoreUiReset();
-      setActiveIpoId(reset.activeIpoId);
-      setSheetAppId(reset.sheetAppId);
-      setDetailAppId(reset.detailAppId);
-      setBulkDelayError(reset.bulkDelayError);
-      setSelectedIds(reset.selectedIds);
-      setSelectMode(reset.selectMode);
-      setSummarySheetOpen(reset.summarySheetOpen);
-      setPlanErrors(reset.planErrors);
-      updateBaseRevision(cloudVaultDoc.revision);
-      updateDirty(false);
-      setHasUserData(true);
-      clearOfflineOutbox();
-      localRestoreStateRef.current = "done";
-      setLocalRestoreNeeded(false);
-      setAllotmentCacheByIpo({});
-      await persistCleanCache(
-        cloudVaultDoc.revision,
-        cloudVaultDoc.encryptedPayload,
-        cloudVaultDoc.checksumSha256,
-        cloudVaultDoc.updatedAt
-      );
-      await persistRememberedPassphraseIfEnabled(syncPassphrase);
-      setSyncStatus("synced");
-      setSyncMessage(`Pulled & decrypted cloud vault (rev ${cloudVaultDoc.revision}).`);
-      refresh();
-    } catch (err) {
+    setSyncStatus("syncing");
+    const pullRes = await runAppCloudPullFlow({
+      cloudVaultDoc,
+      passphrase: syncPassphrase,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+      persistCleanCacheFn: persistCleanCache,
+    });
+    if (!pullRes.ok) {
       setSyncStatus("locked_needs_passphrase");
-      setSyncMessage(err instanceof Error ? err.message : "Decryption failed — check passphrase.");
+      setSyncMessage(pullRes.error ?? "Decryption failed — check passphrase.");
+      return;
     }
+    const reset = getPostRestoreUiReset();
+    setActiveIpoId(reset.activeIpoId);
+    setSheetAppId(reset.sheetAppId);
+    setDetailAppId(reset.detailAppId);
+    setBulkDelayError(reset.bulkDelayError);
+    setSelectedIds(reset.selectedIds);
+    setSelectMode(reset.selectMode);
+    setSummarySheetOpen(reset.summarySheetOpen);
+    setPlanErrors(reset.planErrors);
+    updateBaseRevision(cloudVaultDoc.revision);
+    updateDirty(false);
+    setHasUserData(true);
+    clearOfflineOutbox();
+    localRestoreStateRef.current = "done";
+    setLocalRestoreNeeded(false);
+    setSyncStatus("synced");
+    setSyncMessage(`Pulled & decrypted cloud vault (rev ${cloudVaultDoc.revision}).`);
+    refresh();
   };
 
   const handleMigrateV1Local = () => {
     if (guardVaultLockedForEdits()) return;
-    try {
-      const raw = localStorage.getItem(V1_LOCALSTORAGE_KEY);
-      if (!raw) {
-        setBackupStatus("No v1 data found in this browser.", true);
-        return;
-      }
-      const parsed = JSON.parse(raw);
-      const res = migrateV1ToV2(parsed, nowIso());
-      // Non-destructive: preserve untouched v1 snapshot before switching!
-      // Pass 4 (Gemini P1-3): if the preservation copy cannot be written, abort before migrating.
-      try {
-        localStorage.setItem(V1_BACKUP_PRESERVE_KEY, res.rawV1Preserved);
-      } catch {
-        setBackupStatus(
-          "Migration stopped: the original v1 backup could not be preserved on this device (browser storage full or unavailable). Nothing was changed. Export your v1 data manually, free some storage, and try again.",
-          true
-        );
-        return;
-      }
-      engine.restoreState(res.snapshot);
-      setAllotmentCacheByIpo({});
-      const recoveredEntries = Object.entries(res.recoveredPans);
-      let pansSavedNow = 0;
-      if (recoveredEntries.length > 0 && syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
-        for (const [invId, p] of recoveredEntries) {
-          engine.setInvestorPan(invId, p);
-          pansSavedNow++;
+    const raw = localStorage.getItem(V1_LOCALSTORAGE_KEY);
+    const mig = runAppMigrateV1LocalFlow({
+      rawV1: raw,
+      nowIso: nowIso(),
+      currentSyncPassphrase: syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      preserveRawV1: (preserved) => {
+        try {
+          localStorage.setItem(V1_BACKUP_PRESERVE_KEY, preserved);
+        } catch {
+          throw new Error(
+            "Migration stopped: the original v1 backup could not be preserved on this device (browser storage full or unavailable). Nothing was changed. Export your v1 data manually, free some storage, and try again."
+          );
         }
-      } else if (recoveredEntries.length > 0) {
-        setPendingV1Pans(res.recoveredPans);
-      }
-      const reset = getPostRestoreUiReset();
-      setActiveIpoId(reset.activeIpoId);
-      setSheetAppId(reset.sheetAppId);
-      setDetailAppId(reset.detailAppId);
-      setBulkDelayError(reset.bulkDelayError);
-      setSelectedIds(reset.selectedIds);
-      setSelectMode(reset.selectMode);
-      setSummarySheetOpen(reset.summarySheetOpen);
-      setPlanErrors(reset.planErrors);
-      setHasUserData(true);
-      setLocalDirty(true);
-      setHasV1LocalData(false);
-      commitLocalMutation();
-      const panNote =
-        pansSavedNow > 0
-          ? ` Saved ${pansSavedNow} PAN(s) encrypted in vault (${res.panSummary.missing} missing, ${res.panSummary.invalid} invalid).`
-          : recoveredEntries.length > 0
-          ? ` ${recoveredEntries.length} PAN(s) ready — set a vault passphrase and tap "Recover saved PANs from v1" to store them encrypted.`
-          : "";
-      setBackupStatus(
-        `Migrated v1 -> v2: ${res.summary.investorsMigrated} investors, ${res.summary.iposMigrated} IPOs, ${res.summary.applicationsMigrated} apps.${panNote} Original v1 backup preserved safely.`
-      );
-    } catch (err) {
-      setBackupStatus(err instanceof Error ? err.message : "v1 migration failed.", true);
+      },
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+    });
+    if (!mig.ok || !mig.migrationResult) {
+      setBackupStatus(mig.error ?? "v1 migration failed.", true);
+      return;
     }
+    if (mig.pendingV1Pans) {
+      setPendingV1Pans(mig.pendingV1Pans);
+    }
+    const res = mig.migrationResult;
+    const pansSavedNow = mig.pansSavedNow ?? 0;
+    const recoveredCount = Object.keys(res.recoveredPans).length;
+    const reset = getPostRestoreUiReset();
+    setActiveIpoId(reset.activeIpoId);
+    setSheetAppId(reset.sheetAppId);
+    setDetailAppId(reset.detailAppId);
+    setBulkDelayError(reset.bulkDelayError);
+    setSelectedIds(reset.selectedIds);
+    setSelectMode(reset.selectMode);
+    setSummarySheetOpen(reset.summarySheetOpen);
+    setPlanErrors(reset.planErrors);
+    setHasUserData(true);
+    setLocalDirty(true);
+    setHasV1LocalData(false);
+    commitLocalMutation();
+    const panNote =
+      pansSavedNow > 0
+        ? ` Saved ${pansSavedNow} PAN(s) encrypted in vault (${res.panSummary.missing} missing, ${res.panSummary.invalid} invalid).`
+        : recoveredCount > 0
+        ? ` ${recoveredCount} PAN(s) ready — set a vault passphrase and tap "Recover saved PANs from v1" to store them encrypted.`
+        : "";
+    setBackupStatus(
+      `Migrated v1 -> v2: ${res.summary.investorsMigrated} investors, ${res.summary.iposMigrated} IPOs, ${res.summary.applicationsMigrated} apps.${panNote} Original v1 backup preserved safely.`
+    );
   };
 
   const handleLoadSampleData = () => {
@@ -3396,34 +3351,6 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
-    const pan = normalizePan(investorForm.pan);
-    let maskedPan = existing?.maskedPan ?? "XXXXXXXXXX";
-    let panHash = existing?.panHash ?? "";
-    if (pan) {
-      if (!isValidPan(pan)) {
-        setInvestorFormError("PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).");
-        return;
-      }
-      // ChatGPT Q1 + Gemini Guardrail #1: saving a full PAN requires an active vault passphrase
-      if (syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH) {
-        if (investorPassphraseInput.length >= MIN_PASSPHRASE_LENGTH) {
-          setSyncPassphrase(investorPassphraseInput);
-          syncPassphraseRef.current = investorPassphraseInput;
-          setInvestorPassphraseInput("");
-          await persistRememberedPassphraseIfEnabled(investorPassphraseInput);
-        } else {
-          setInvestorFormError(
-            `Enter a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) below to save this PAN encrypted in your vault.`
-          );
-          return;
-        }
-      }
-      maskedPan = maskPan(pan);
-      panHash = computePanHash(pan);
-    } else if (!existing) {
-      // No identifier entered: distinct placeholder identity, never shared across investors.
-      panHash = "no-pan-" + newId("INV");
-    }
     const demats = investorForm.demats.map((d, i) => ({
       id: d.id,
       broker: d.broker.trim() || "Primary Broker",
@@ -3438,26 +3365,44 @@ export default function App({ clock }: AppProps = {}) {
       upiSupported: true,
     }));
     const id = existing?.id ?? newId("INV");
-    engine.addInvestor({
-      id,
-      fullName: name,
-      entityType: investorForm.entityType,
-      maskedPan,
-      panHash,
-      demats,
-      banks,
-      defaultDematId: demats[0]!.id,
-      defaultBankId: banks[0]!.id,
-      eligibleShareholderIpos: investorForm.shareholderIpos,
-      eligibleEmployeeIpos: investorForm.employeeIpos,
-      eligiblePolicyholderIpos: investorForm.policyholderIpos,
+    const invRes = await runAppSaveInvestorPanFlow({
+      investor: {
+        id,
+        fullName: name,
+        entityType: investorForm.entityType,
+        demats,
+        banks,
+        defaultDematId: demats[0]!.id,
+        defaultBankId: banks[0]!.id,
+        eligibleShareholderIpos: investorForm.shareholderIpos,
+        eligibleEmployeeIpos: investorForm.employeeIpos,
+        eligiblePolicyholderIpos: investorForm.policyholderIpos,
+      },
+      rawPan: investorForm.pan,
+      existingInvestor: existing,
+      fallbackNoPanHash: "no-pan-" + newId("INV"),
+      currentSyncPassphrase: syncPassphraseRef.current,
+      investorPassphraseInput,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onCommitLocalMutation: () => {
+        if (
+          syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH &&
+          investorPassphraseInput.length >= MIN_PASSPHRASE_LENGTH
+        ) {
+          setSyncPassphrase(investorPassphraseInput);
+          syncPassphraseRef.current = investorPassphraseInput;
+        }
+        commitLocalMutation();
+      },
     });
-    if (pan) {
-      engine.setInvestorPan(id, pan);
+    if (!invRes.ok) {
+      setInvestorFormError(invRes.error ?? "Could not save investor.");
+      return;
     }
     setInvestorForm(null);
     setInvestorPassphraseInput("");
-    commitLocalMutation();
     notify(existing ? `Updated ${name}` : `Added ${name}`);
   };
 
@@ -3778,27 +3723,30 @@ export default function App({ clock }: AppProps = {}) {
 
   const handleSetVaultPassphrase = async (passphrase: string) => {
     if (guardVaultLockedForEdits()) return;
-    if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
-      throw new Error(`Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
-    }
-    setSyncPassphrase(passphrase);
-    syncPassphraseRef.current = passphrase;
-    // Flush any in-memory pending v1 PANs into the newly passphrase-protected vault
-    const pendingEntries = Object.entries(pendingV1Pans);
-    if (pendingEntries.length > 0) {
-      for (const [invId, p] of pendingEntries) {
-        if (engine.investors.has(invId) && isValidPan(p)) {
-          engine.setInvestorPan(invId, p);
-        }
-      }
-      setPendingV1Pans({});
-    }
-    commitLocalMutation();
-    await persistChainRef.current;
     const shouldRemember = rememberDeviceRef.current;
-    const remembered = await persistRememberedPassphraseIfEnabled(passphrase);
+    const res = await runAppSetVaultPassphraseFlow({
+      passphrase,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      pendingV1Pans,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onSyncPassphraseReady: (p) => {
+        setSyncPassphrase(p);
+        syncPassphraseRef.current = p;
+      },
+      onCommitAndAwaitPersist: async () => {
+        if (Object.keys(pendingV1Pans).length > 0) {
+          setPendingV1Pans({});
+        }
+        commitLocalMutation();
+        await persistChainRef.current;
+      },
+    });
+    if (!res.ok) {
+      throw new Error(res.error ?? "Could not save lock password.");
+    }
     notify(
-      remembered
+      res.remembered
         ? "Lock password saved & remembered on this device"
         : shouldRemember
           ? "Lock password saved (could not remember on this device — storage unavailable)"
@@ -4550,7 +4498,16 @@ export default function App({ clock }: AppProps = {}) {
               commitLocalMutation();
               notify(`Applied ${res.appliedCount} verified allotment result(s)`);
             }
-            return res;
+            const updatedIpo = engine.ipos.get(checkerIpoId);
+            const nextFingerprint = updatedIpo
+              ? computeAllotmentCacheFingerprint({
+                  ipo: updatedIpo,
+                  investors: [...engine.investors.values()],
+                  applications: [...engine.applications.values()],
+                  panVault: engine.panVault,
+                })
+              : undefined;
+            return { ...res, nextFingerprint };
           }}
           onLogUnappliedApplication={(ipoId, investorId) => {
             const inv = engine.investors.get(investorId);

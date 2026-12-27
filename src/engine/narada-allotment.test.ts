@@ -2282,4 +2282,590 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     expect(summary).not.toContain("AAAAP");
     expect(summary).not.toContain("XXXXX");
   });
+
+  it("#149 Pass 4 P1: canonical JSON cache fingerprint invalidates on registrarOverride, submitted, allotmentStatus, allottedShares, Demat/bank/snapshot edits, and resists delimiter collisions", () => {
+    const engine = new CapitalLedgerEngine();
+    const ipo = makeTestIpo({ id: "IPO-FP2" });
+    ipo.registrarOverride = {
+      registrar: "mufg",
+      companyId: "C-100",
+      companyName: "Apex Precision Ltd",
+      ipoIdentity: "ipo-fp2-id",
+      source: "auto",
+    };
+    engine.addIpo(ipo);
+    const inv = makeInvestor("INV-FP-A", "Arpit", "ABCDE4001A");
+    engine.addInvestor(inv);
+    const app = engine.createApplication({
+      ipoId: ipo.id,
+      investorId: inv.id,
+      dematId: inv.defaultDematId,
+      bankId: inv.defaultBankId,
+      category: "retail",
+      lots: 1,
+      timestamp: "2026-12-20T10:00:00+05:30",
+      submitted: false,
+    });
+    const panVault = new Map<string, string>([[inv.id, "ABCDE4001A"]]);
+
+    const baseFp = computeAllotmentCacheFingerprint({
+      ipo,
+      investors: [inv],
+      applications: [app],
+      panVault,
+    });
+    expect(baseFp.startsWith("v2:")).toBe(true);
+
+    // 1. Changing registrarOverride registrar or companyId or companyName invalidates fingerprint
+    const fpDiffReg = computeAllotmentCacheFingerprint({
+      ipo: {
+        ...ipo,
+        registrarOverride: { ...ipo.registrarOverride!, registrar: "kfintech" },
+      },
+      investors: [inv],
+      applications: [app],
+      panVault,
+    });
+    expect(fpDiffReg).not.toBe(baseFp);
+
+    const fpDiffCompany = computeAllotmentCacheFingerprint({
+      ipo: {
+        ...ipo,
+        registrarOverride: { ...ipo.registrarOverride!, companyId: "C-999", companyName: "Other Corp" },
+      },
+      investors: [inv],
+      applications: [app],
+      panVault,
+    });
+    expect(fpDiffCompany).not.toBe(baseFp);
+
+    const fpNoOverride = computeAllotmentCacheFingerprint({
+      ipo: { ...ipo, registrarOverride: undefined },
+      investors: [inv],
+      applications: [app],
+      panVault,
+    });
+    expect(fpNoOverride).not.toBe(baseFp);
+
+    // 2. Changing submitted (Draft -> Submitted) invalidates fingerprint
+    const fpSubmitted = computeAllotmentCacheFingerprint({
+      ipo,
+      investors: [inv],
+      applications: [{ ...app, submitted: true }],
+      panVault,
+    });
+    expect(fpSubmitted).not.toBe(baseFp);
+
+    // 3. Changing allotmentStatus or allottedShares invalidates fingerprint
+    const fpAllotStatus = computeAllotmentCacheFingerprint({
+      ipo,
+      investors: [inv],
+      applications: [{ ...app, allotmentStatus: "allotted" }],
+      panVault,
+    });
+    expect(fpAllotStatus).not.toBe(baseFp);
+
+    const fpAllotShares = computeAllotmentCacheFingerprint({
+      ipo,
+      investors: [inv],
+      applications: [{ ...app, allottedShares: 150 }],
+      panVault,
+    });
+    expect(fpAllotShares).not.toBe(baseFp);
+
+    // 4. Changing Demat / Bank / snapshot details invalidates fingerprint
+    const fpDiffDemat = computeAllotmentCacheFingerprint({
+      ipo,
+      investors: [inv],
+      applications: [{ ...app, dematId: "DM-ALT", snapshot: { ...app.snapshot, dematId: "DM-ALT", maskedDemat: "DP-XXXX9999" } }],
+      panVault,
+    });
+    expect(fpDiffDemat).not.toBe(baseFp);
+
+    const fpDiffBank = computeAllotmentCacheFingerprint({
+      ipo,
+      investors: [inv],
+      applications: [{ ...app, bankId: "BK-ALT", snapshot: { ...app.snapshot, bankId: "BK-ALT", bankName: "ICICI", maskedBankAccount: "XXXX9999" } }],
+      panVault,
+    });
+    expect(fpDiffBank).not.toBe(baseFp);
+
+    // Any mismatch sets stale=true and blocks Apply until Refresh
+    expect(canApplyAllotmentPreview({ running: false, selectedCount: 1, stale: fpDiffCompany !== baseFp })).toBe(false);
+
+    // 5. Canonical JSON serialization has ZERO delimiter collisions
+    const invCol1 = { id: "1", fullName: "A|B", maskedPan: "C", panHash: "H" };
+    const invCol2 = { id: "1", fullName: "A", maskedPan: "B|C", panHash: "H" };
+    const fpCol1 = computeAllotmentCacheFingerprint({ ipo, investors: [invCol1], applications: [], panVault: new Map() });
+    const fpCol2 = computeAllotmentCacheFingerprint({ ipo, investors: [invCol2], applications: [], panVault: new Map() });
+    expect(fpCol1).not.toBe(fpCol2);
+  });
+
+  it("#150 Pass 4 P1: real App integration tests for all 6 Remember persistence paths (success, failure, and Remember OFF) + cache invalidation", async () => {
+    const { encryptBackup } = await import("./backup");
+    const { buildCloudVaultDocument, SyncConflictError } = await import("../services/firebaseSync");
+    const { buildCleanLocalCache } = await import("../services/localState");
+    const {
+      runAppBackupRestoreFlow,
+      runAppLocalRestoreFlow,
+      runAppCloudPushFlow,
+      runAppCloudPullFlow,
+      runAppSaveInvestorPanFlow,
+      runAppSetVaultPassphraseFlow,
+    } = await import("../services/appVaultFlows");
+
+    const makeHarness = async (initialEnabled: boolean, initialPass?: string) => {
+      const storage = makeMemoryStorage();
+      const keyStore = createInMemoryKeyStore();
+      const engine = new CapitalLedgerEngine();
+      const ipo = makeTestIpo({ id: "IPO-INT" });
+      engine.addIpo(ipo);
+      const baseInv = makeInvestor("INV-BASE", "Base Investor", "ABCDE5001A");
+      engine.addInvestor(baseInv);
+      engine.setInvestorPan(baseInv.id, "ABCDE5001A");
+
+      const controller = createRememberedPassphraseController({
+        minPassphraseLength: 10,
+        initialEnabled,
+        storage,
+        keyStore,
+      });
+      if (initialEnabled && initialPass) {
+        await controller.persistIfEnabled(initialPass);
+      }
+      let cacheClearedCount = 0;
+      let cacheMap: Record<string, string> = { "IPO-INT": "valid-cached-preview" };
+      const onClearAllotmentCache = () => {
+        cacheClearedCount++;
+        cacheMap = {};
+      };
+      const readRemembered = () => loadRememberedPassphrase({ storage, keyStore });
+      return { storage, keyStore, engine, ipo, controller, readRemembered, getCacheMap: () => cacheMap, getCacheClearedCount: () => cacheClearedCount, onClearAllotmentCache };
+    };
+
+    // --- PATH 1: Backup Restore (success, failure, Remember OFF) ---
+    {
+      const srcEngine = new CapitalLedgerEngine();
+      srcEngine.addIpo(makeTestIpo({ id: "IPO-BK" }));
+      const invBk = makeInvestor("INV-BK", "Backup User", "ABCDE5101A");
+      srcEngine.addInvestor(invBk);
+      srcEngine.setInvestorPan(invBk.id, "ABCDE5101A");
+      const backupPass = "BackupVaultPass#2026!";
+      const backupJson = JSON.stringify(await encryptBackup(srcEngine.exportState(), backupPass, "2026-12-28T00:00:00Z"));
+
+      // 1a. Remember ON + failure (wrong passphrase) -> keeps prior remembered pass AND preserves valid cache
+      const hFail = await makeHarness(true, "PriorVaultPass#2026!");
+      const rFail = await runAppBackupRestoreFlow({
+        raw: backupJson,
+        restorePassphrase: "WrongPassphrase#999!",
+        currentSyncPassphrase: "PriorVaultPass#2026!",
+        minPassphraseLength: 10,
+        engine: hFail.engine,
+        rememberController: hFail.controller,
+        onClearAllotmentCache: hFail.onClearAllotmentCache,
+      });
+      expect(rFail.ok).toBe(false);
+      expect(await hFail.readRemembered()).toBe("PriorVaultPass#2026!");
+      expect(hFail.getCacheMap()).toEqual({ "IPO-INT": "valid-cached-preview" });
+
+      // 1b. Remember ON + success -> rotates remembered pass & clears cache
+      const rOk = await runAppBackupRestoreFlow({
+        raw: backupJson,
+        restorePassphrase: backupPass,
+        currentSyncPassphrase: "",
+        minPassphraseLength: 10,
+        engine: hFail.engine,
+        rememberController: hFail.controller,
+        onClearAllotmentCache: hFail.onClearAllotmentCache,
+      });
+      expect(rOk.ok).toBe(true);
+      expect(rOk.remembered).toBe(true);
+      expect(await hFail.readRemembered()).toBe(backupPass);
+      expect(hFail.getCacheMap()).toEqual({});
+
+      // 1c. Remember OFF + success -> does NOT store remembered pass
+      const hOff = await makeHarness(false);
+      const rOff = await runAppBackupRestoreFlow({
+        raw: backupJson,
+        restorePassphrase: backupPass,
+        currentSyncPassphrase: "",
+        minPassphraseLength: 10,
+        engine: hOff.engine,
+        rememberController: hOff.controller,
+        onClearAllotmentCache: hOff.onClearAllotmentCache,
+      });
+      expect(rOff.ok).toBe(true);
+      expect(rOff.remembered).toBe(false);
+      expect(await hOff.readRemembered()).toBeNull();
+      expect(hOff.getCacheMap()).toEqual({});
+    }
+
+    // --- PATH 2: Local Cache Restore (success, failure, Remember OFF) ---
+    {
+      const srcEngine = new CapitalLedgerEngine();
+      srcEngine.addIpo(makeTestIpo({ id: "IPO-LC" }));
+      const localPass = "LocalCachePass#2026!";
+      const vaultDoc = await buildCloudVaultDocument({
+        snapshot: srcEngine.exportState(),
+        passphrase: localPass,
+        revision: 3,
+        deviceId: "dev-1",
+        nowIso: "2026-12-28T00:00:00Z",
+      });
+      const cached = buildCleanLocalCache({
+        confirmedRevision: 3,
+        deviceId: "dev-1",
+        updatedAt: vaultDoc.updatedAt,
+        encryptedPayload: vaultDoc.encryptedPayload,
+        checksumSha256: vaultDoc.checksumSha256,
+      });
+
+      const h = await makeHarness(true, "PriorLocalPass#2026!");
+      const rFail = await runAppLocalRestoreFlow({
+        cached,
+        passphrase: "BadLocalPassphrase#0!",
+        currentSyncPassphrase: "",
+        minPassphraseLength: 10,
+        engine: h.engine,
+        rememberController: h.controller,
+        onClearAllotmentCache: h.onClearAllotmentCache,
+      });
+      expect(rFail.ok).toBe(false);
+      expect(await h.readRemembered()).toBe("PriorLocalPass#2026!");
+      expect(h.getCacheMap()).toEqual({ "IPO-INT": "valid-cached-preview" });
+
+      const rOk = await runAppLocalRestoreFlow({
+        cached,
+        passphrase: localPass,
+        currentSyncPassphrase: "",
+        minPassphraseLength: 10,
+        engine: h.engine,
+        rememberController: h.controller,
+        onClearAllotmentCache: h.onClearAllotmentCache,
+      });
+      expect(rOk.ok).toBe(true);
+      expect(rOk.remembered).toBe(true);
+      expect(await h.readRemembered()).toBe(localPass);
+      expect(h.getCacheMap()).toEqual({});
+
+      const hOff = await makeHarness(false);
+      const rOff = await runAppLocalRestoreFlow({
+        cached,
+        passphrase: localPass,
+        currentSyncPassphrase: "",
+        minPassphraseLength: 10,
+        engine: hOff.engine,
+        rememberController: hOff.controller,
+        onClearAllotmentCache: hOff.onClearAllotmentCache,
+      });
+      expect(rOff.ok).toBe(true);
+      expect(rOff.remembered).toBe(false);
+      expect(await hOff.readRemembered()).toBeNull();
+    }
+
+    // --- PATH 3: Cloud Push (success, failure/conflict, Remember OFF) ---
+    {
+      const pushPass = "CloudPushPass#2026!";
+      const h = await makeHarness(true, "PriorPushPass#2026!");
+      const rConflict = await runAppCloudPushFlow({
+        uid: "uid-1",
+        engine: h.engine,
+        passphrase: pushPass,
+        nextRevision: 2,
+        expectedBaseRevision: 1,
+        currentBaseRevision: 1,
+        deviceId: "dev-1",
+        nowIso: "2026-12-28T00:00:00Z",
+        isOnline: true,
+        saveLocalCacheFn: () => true,
+        saveOfflineOutboxFn: () => true,
+        pushCloudVaultFn: async () => {
+          throw new SyncConflictError(1, 4, null);
+        },
+        rememberController: h.controller,
+      });
+      expect(rConflict.ok).toBe(false);
+      expect(rConflict.conflict).toEqual({ expectedBaseRevision: 1, actualCloudRevision: 4 });
+      expect(await h.readRemembered()).toBe("PriorPushPass#2026!");
+
+      const rOk = await runAppCloudPushFlow({
+        uid: "uid-1",
+        engine: h.engine,
+        passphrase: pushPass,
+        nextRevision: 5,
+        expectedBaseRevision: 4,
+        currentBaseRevision: 4,
+        deviceId: "dev-1",
+        nowIso: "2026-12-28T00:00:00Z",
+        isOnline: true,
+        saveLocalCacheFn: () => true,
+        saveOfflineOutboxFn: () => true,
+        pushCloudVaultFn: async () => {},
+        rememberController: h.controller,
+      });
+      expect(rOk.ok).toBe(true);
+      expect(rOk.remembered).toBe(true);
+      expect(await h.readRemembered()).toBe(pushPass);
+
+      const hOff = await makeHarness(false);
+      const rOff = await runAppCloudPushFlow({
+        uid: "uid-1",
+        engine: hOff.engine,
+        passphrase: pushPass,
+        nextRevision: 5,
+        expectedBaseRevision: 4,
+        currentBaseRevision: 4,
+        deviceId: "dev-1",
+        nowIso: "2026-12-28T00:00:00Z",
+        isOnline: true,
+        saveLocalCacheFn: () => true,
+        saveOfflineOutboxFn: () => true,
+        pushCloudVaultFn: async () => {},
+        rememberController: hOff.controller,
+      });
+      expect(rOff.ok).toBe(true);
+      expect(rOff.remembered).toBe(false);
+      expect(await hOff.readRemembered()).toBeNull();
+    }
+
+    // --- PATH 4: Cloud Pull (success, failure, Remember OFF) ---
+    {
+      const pullPass = "CloudPullPass#2026!";
+      const cloudEngine = new CapitalLedgerEngine();
+      cloudEngine.addIpo(makeTestIpo({ id: "IPO-CP" }));
+      const cloudDoc = await buildCloudVaultDocument({
+        snapshot: cloudEngine.exportState(),
+        passphrase: pullPass,
+        revision: 7,
+        deviceId: "dev-2",
+        nowIso: "2026-12-28T00:00:00Z",
+      });
+
+      const h = await makeHarness(true, "PriorPullPass#2026!");
+      const rFail = await runAppCloudPullFlow({
+        cloudVaultDoc: cloudDoc,
+        passphrase: "WrongPullPassphrase#0!",
+        minPassphraseLength: 10,
+        engine: h.engine,
+        rememberController: h.controller,
+        onClearAllotmentCache: h.onClearAllotmentCache,
+        persistCleanCacheFn: async () => {},
+      });
+      expect(rFail.ok).toBe(false);
+      expect(await h.readRemembered()).toBe("PriorPullPass#2026!");
+      expect(h.getCacheMap()).toEqual({ "IPO-INT": "valid-cached-preview" });
+
+      const rOk = await runAppCloudPullFlow({
+        cloudVaultDoc: cloudDoc,
+        passphrase: pullPass,
+        minPassphraseLength: 10,
+        engine: h.engine,
+        rememberController: h.controller,
+        onClearAllotmentCache: h.onClearAllotmentCache,
+        persistCleanCacheFn: async () => {},
+      });
+      expect(rOk.ok).toBe(true);
+      expect(rOk.remembered).toBe(true);
+      expect(await h.readRemembered()).toBe(pullPass);
+      expect(h.getCacheMap()).toEqual({});
+
+      const hOff = await makeHarness(false);
+      const rOff = await runAppCloudPullFlow({
+        cloudVaultDoc: cloudDoc,
+        passphrase: pullPass,
+        minPassphraseLength: 10,
+        engine: hOff.engine,
+        rememberController: hOff.controller,
+        onClearAllotmentCache: hOff.onClearAllotmentCache,
+        persistCleanCacheFn: async () => {},
+      });
+      expect(rOff.ok).toBe(true);
+      expect(rOff.remembered).toBe(false);
+      expect(await hOff.readRemembered()).toBeNull();
+    }
+
+    // --- PATH 5: Investor PAN Save (success, failure, Remember OFF) ---
+    {
+      const invPass = "InvestorPanPass#2026!";
+      const baseInvPayload = {
+        id: "INV-NEW",
+        fullName: "Neha Sharma",
+        entityType: "individual" as const,
+        demats: [{ id: "DM-N", broker: "Zerodha", maskedDemat: "DP-XXXX1111", isPrimary: true }],
+        banks: [{ id: "BK-N", bankName: "HDFC", maskedAccount: "XXXX1111", asbaSupported: true, upiSupported: true }],
+        defaultDematId: "DM-N",
+        defaultBankId: "BK-N",
+      };
+
+      const h = await makeHarness(true, "PriorInvPass#2026!");
+      const rFail = await runAppSaveInvestorPanFlow({
+        investor: baseInvPayload,
+        rawPan: "INVALID-PAN",
+        fallbackNoPanHash: "no-pan-1",
+        currentSyncPassphrase: "",
+        investorPassphraseInput: invPass,
+        minPassphraseLength: 10,
+        engine: h.engine,
+        rememberController: h.controller,
+      });
+      expect(rFail.ok).toBe(false);
+      expect(await h.readRemembered()).toBe("PriorInvPass#2026!");
+
+      const rOk = await runAppSaveInvestorPanFlow({
+        investor: baseInvPayload,
+        rawPan: "ABCDE5555K",
+        fallbackNoPanHash: "no-pan-1",
+        currentSyncPassphrase: "",
+        investorPassphraseInput: invPass,
+        minPassphraseLength: 10,
+        engine: h.engine,
+        rememberController: h.controller,
+      });
+      expect(rOk.ok).toBe(true);
+      expect(rOk.remembered).toBe(true);
+      expect(h.engine.panVault.get("INV-NEW")).toBe("ABCDE5555K");
+      expect(await h.readRemembered()).toBe(invPass);
+
+      const hOff = await makeHarness(false);
+      const rOff = await runAppSaveInvestorPanFlow({
+        investor: baseInvPayload,
+        rawPan: "ABCDE5555K",
+        fallbackNoPanHash: "no-pan-1",
+        currentSyncPassphrase: "",
+        investorPassphraseInput: invPass,
+        minPassphraseLength: 10,
+        engine: hOff.engine,
+        rememberController: hOff.controller,
+      });
+      expect(rOff.ok).toBe(true);
+      expect(rOff.remembered).toBe(false);
+      expect(await hOff.readRemembered()).toBeNull();
+    }
+
+    // --- PATH 6: Vault Password Save (success, failure, Remember OFF) ---
+    {
+      const vaultPass = "NewVaultPassword#2026!";
+      const h = await makeHarness(true, "PriorVaultPwd#2026!");
+
+      // 6a. Too-short passphrase -> fails without overwriting prior remembered pass
+      const rShort = await runAppSetVaultPassphraseFlow({
+        passphrase: "short",
+        minPassphraseLength: 10,
+        pendingV1Pans: {},
+        engine: h.engine,
+        rememberController: h.controller,
+        onSyncPassphraseReady: () => {},
+        onCommitAndAwaitPersist: async () => {},
+      });
+      expect(rShort.ok).toBe(false);
+      expect(await h.readRemembered()).toBe("PriorVaultPwd#2026!");
+
+      // 6b. Persist failure -> fails without overwriting prior remembered pass
+      const rPersistFail = await runAppSetVaultPassphraseFlow({
+        passphrase: vaultPass,
+        minPassphraseLength: 10,
+        pendingV1Pans: {},
+        engine: h.engine,
+        rememberController: h.controller,
+        onSyncPassphraseReady: () => {},
+        onCommitAndAwaitPersist: async () => {
+          throw new Error("QuotaExceededError");
+        },
+      });
+      expect(rPersistFail.ok).toBe(false);
+      expect(await h.readRemembered()).toBe("PriorVaultPwd#2026!");
+
+      // 6c. Remember ON + success -> flushes pending v1 PANs & remembers passphrase
+      const rOk = await runAppSetVaultPassphraseFlow({
+        passphrase: vaultPass,
+        minPassphraseLength: 10,
+        pendingV1Pans: { "INV-BASE": "PQRST6789M" },
+        engine: h.engine,
+        rememberController: h.controller,
+        onSyncPassphraseReady: () => {},
+        onCommitAndAwaitPersist: async () => {},
+      });
+      expect(rOk.ok).toBe(true);
+      expect(rOk.remembered).toBe(true);
+      expect(rOk.flushedPendingPanCount).toBe(1);
+      expect(h.engine.panVault.get("INV-BASE")).toBe("PQRST6789M");
+      expect(await h.readRemembered()).toBe(vaultPass);
+
+      // 6d. Remember OFF + success -> does NOT store remembered pass
+      const hOff = await makeHarness(false);
+      const rOff = await runAppSetVaultPassphraseFlow({
+        passphrase: vaultPass,
+        minPassphraseLength: 10,
+        pendingV1Pans: {},
+        engine: hOff.engine,
+        rememberController: hOff.controller,
+        onSyncPassphraseReady: () => {},
+        onCommitAndAwaitPersist: async () => {},
+      });
+      expect(rOff.ok).toBe(true);
+      expect(rOff.remembered).toBe(false);
+      expect(await hOff.readRemembered()).toBeNull();
+    }
+  });
+
+  it("#151 Pass 4 P1+P2: v1 migration cache invalidation (success vs failure), safe-integer overflow rejection, and clipboard/freshness hardening", async () => {
+    const { runAppMigrateV1LocalFlow } = await import("../services/appVaultFlows");
+    const fs = await import("node:fs");
+
+    // 1. v1 migration: failure (preservation error) does NOT clear valid cache; success DOES clear cache
+    const engine = new CapitalLedgerEngine();
+    engine.addIpo(makeTestIpo({ id: "IPO-EXISTING" }));
+    let cache: Record<string, string> = { "IPO-EXISTING": "valid-cache" };
+    const sampleV1 = JSON.stringify({
+      accounts: [{ id: "acc1", name: "Arpit", pan: "ABCDE1234F", demat: "IN30021412345678", bank: "HDFC" }],
+      ipos: [],
+      apps: [],
+    });
+
+    const migFail = runAppMigrateV1LocalFlow({
+      rawV1: sampleV1,
+      nowIso: "2026-12-28T00:00:00Z",
+      currentSyncPassphrase: "",
+      minPassphraseLength: 10,
+      engine,
+      preserveRawV1: () => {
+        throw new Error("QuotaExceededError");
+      },
+      onClearAllotmentCache: () => {
+        cache = {};
+      },
+    });
+    expect(migFail.ok).toBe(false);
+    expect(cache).toEqual({ "IPO-EXISTING": "valid-cache" });
+
+    let preservedCopy = "";
+    const migOk = runAppMigrateV1LocalFlow({
+      rawV1: sampleV1,
+      nowIso: "2026-12-28T00:00:00Z",
+      currentSyncPassphrase: "StrongPassphrase#2026!",
+      minPassphraseLength: 10,
+      engine,
+      preserveRawV1: (raw) => {
+        preservedCopy = raw;
+      },
+      onClearAllotmentCache: () => {
+        cache = {};
+      },
+    });
+    expect(migOk.ok).toBe(true);
+    expect(preservedCopy.length).toBeGreaterThan(0);
+    expect(cache).toEqual({});
+
+    // 2. computeAllotmentValuePaisa rejects unsafe integer multiplication
+    expect(() => computeAllotmentValuePaisa(1_000_000_000, 100_000_000, 0)).toThrow(RangeError);
+    expect(computeAllotmentValuePaisa(27, 53900, 2500)).toBe(1_387_800);
+
+    // 3. Source hardening assertions: finally cleanup on clipboard textarea, monotonic copyReqIdRef, clear stale vs age label
+    const sheetSrc = fs.readFileSync(new URL("../components/AllotmentCheckerSheet.tsx", import.meta.url), "utf8");
+    expect(sheetSrc).toContain("finally {");
+    expect(sheetSrc).toContain("ta.remove();");
+    expect(sheetSrc).toContain("copyReqIdRef.current !== reqId");
+    expect(sheetSrc).toContain("Stale (refresh to save)");
+    expect(sheetSrc).toContain("Refresh recommended");
+  });
 });
