@@ -261,6 +261,18 @@ export function canPersistLocalSnapshot(params: {
 }
 
 /**
+ * Pass 5 (ChatGPT P1): edits are locked while the startup local restore is still pending OR a
+ * passphrase-locked local vault is waiting to be unlocked. Every mutation entry point in App.tsx
+ * checks this before touching the engine.
+ */
+export function isVaultLockedForEdits(params: {
+  restoreState: LocalRestoreState;
+  restoreNeeded: boolean;
+}): boolean {
+  return params.restoreNeeded || params.restoreState !== "done";
+}
+
+/**
  * After an offline outbox flush, the device stays dirty unless the latest local cache payload is
  * exactly the payload that was uploaded. Offline edits made after the queued item keep the same
  * revision, so only the checksum can tell them apart.

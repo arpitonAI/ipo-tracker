@@ -1337,3 +1337,166 @@ describe("Phase 5 Pass 4 Final Pre-Launch Polish", () => {
     expect(appSrc).toContain("were imported without decrypted PAN / demat identifiers");
   });
 });
+
+
+describe("Phase 5 Pass 5 Locked-Vault Edit Gate", () => {
+  it("#122 locked local vault blocks every edit until unlock; unlock restores exact saved data; backup restore clears localRestoreNeeded", async () => {
+    const ls = await import("../services/localState");
+    const { encryptBackup } = await import("./backup");
+    const fs = await import("node:fs");
+
+    // Guard decision: locked while restore pending OR a passphrase-locked vault awaits unlock.
+    expect(ls.isVaultLockedForEdits({ restoreState: "pending", restoreNeeded: false })).toBe(true);
+    expect(ls.isVaultLockedForEdits({ restoreState: "pending", restoreNeeded: true })).toBe(true);
+    expect(ls.isVaultLockedForEdits({ restoreState: "done", restoreNeeded: true })).toBe(true);
+    expect(ls.isVaultLockedForEdits({ restoreState: "done", restoreNeeded: false })).toBe(false);
+
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    // Blocking unlock gate replaces the interactive app while localRestoreNeeded is true.
+    const gateIdx = appSrc.indexOf("if (localRestoreNeeded) {");
+    const gateEndIdx = appSrc.indexOf("// Render IPO Workspace", gateIdx);
+    const mainReturnIdx = appSrc.indexOf('<div className="app-shell">');
+    expect(gateIdx).toBeGreaterThan(0);
+    expect(gateEndIdx).toBeGreaterThan(gateIdx);
+    expect(gateEndIdx).toBeLessThan(mainReturnIdx);
+    const gate = appSrc.slice(gateIdx, gateEndIdx);
+    expect(gate).toContain('className="vault-gate"');
+    expect(gate).toContain("handleRestoreLocalCache()");
+    expect(gate).toContain("handleRestoreBackup(");
+    expect(gate).not.toContain("renderPrimary()");
+    expect(gate).not.toContain("renderIpoWorkspace()");
+    expect(gate).not.toContain("renderAccountDrawer()");
+    expect(gate).not.toContain("saveInvestorForm");
+    // Shared guard exists and reads both flags.
+    expect(appSrc).toContain("const guardVaultLockedForEdits = (): boolean => {");
+    expect(appSrc).toContain("isVaultLockedForEdits({");
+
+    // Every mutation entry point is guarded at its start (before any engine mutation).
+    const bodyOf = (marker: string, len = 220) => {
+      const i = appSrc.indexOf(marker);
+      expect(i, marker).toBeGreaterThan(0);
+      return appSrc.slice(i + marker.length, i + marker.length + len);
+    };
+    for (const marker of [
+      "const handleDelay24h = (ipoId: string) => {",
+      "const handleBulkFlagBankDelay = (ipoId: string) => {",
+      "const handleRefreshLiveFeed = async () => {",
+      "const handlePushToCloud = async (forceOverride = false) => {",
+      "const handlePullFromCloud = async () => {",
+      "const handleMigrateV1Local = () => {",
+      "const handleLoadSampleData = () => {",
+      "const saveInvestorForm = async () => {",
+      "const saveIpoForm = () => {",
+      "const applyProposedTimeline = (change: ProposedTimelineChange) => {",
+      "const confirmBankBlock = (appId: string, ref: string, bankDate: string) => {",
+      "const recordManualAllotment = () => {",
+      "const importPublishedAllotments = async (ipoId: string) => {",
+      "const runLiveAllotmentCheck = async (ipoId: string) => {",
+      "const handleImportV1Cloud = async () => {",
+    ]) {
+      expect(bodyOf(marker), marker).toContain("if (guardVaultLockedForEdits()) return;");
+    }
+    // Inline mutation handlers: mark submitted (x2), quota toggle, verify timeline, settlement
+    // override / flag / clear / refund / undo, confirm bank block, plan applications.
+    expect(appSrc.split("if (guardVaultLockedForEdits()) return;").length - 1).toBeGreaterThanOrEqual(26);
+    // Recovery paths are never blocked by the guard.
+    expect(bodyOf("const handleRestoreBackup = async (raw: string) => {", 400)).not.toContain("guardVaultLockedForEdits");
+    expect(bodyOf("const handleRestoreLocalCache = async () => {", 400)).not.toContain("guardVaultLockedForEdits");
+
+    // handleRestoreBackup clears the gate and marks restore done before persisting.
+    const rb = appSrc.slice(appSrc.indexOf("const handleRestoreBackup = async (raw: string) => {"), appSrc.indexOf("// Live Firebase Auth"));
+    const clearIdx = rb.indexOf("setLocalRestoreNeeded(false);");
+    const doneIdx = rb.indexOf('localRestoreStateRef.current = "done";');
+    const commitIdx = rb.indexOf("commitLocalMutation();");
+    expect(clearIdx).toBeGreaterThan(0);
+    expect(doneIdx).toBeGreaterThan(clearIdx);
+    expect(commitIdx).toBeGreaterThan(doneIdx);
+
+    // ---- Behavioural simulation of the locked-vault lifecycle ----
+    const seeded = createSeededEngine();
+    const saved = seeded.exportState();
+    expect(saved.investors.length).toBeGreaterThan(0);
+    expect(saved.applications.length).toBeGreaterThan(0);
+    const pass = "fictional-passphrase-pass5";
+    const storage = makeMemoryStorage();
+    const enc = await ls.encryptSnapshotForLocalCache(saved, pass, PROTOTYPE_NOW_ISO);
+    const { saveLocalEncryptedCache, loadLocalEncryptedCache } = await import("../services/firebaseSync");
+    saveLocalEncryptedCache(
+      { revision: 4, baseRevision: 4, dirty: true, deviceId: "dev-pass5", updatedAt: PROTOTYPE_NOW_ISO, ...enc },
+      storage
+    );
+    const cacheBefore = JSON.stringify(loadLocalEncryptedCache(storage));
+
+    // Startup: passphrase-locked cache -> restore pending + needed. Engine in memory is still empty.
+    let restoreState: "pending" | "done" = "pending";
+    let restoreNeeded = true;
+    const engine = new CapitalLedgerEngine();
+    const emptyBefore = JSON.stringify(engine.exportState());
+    const template = saved.investors[0]!;
+    const tryAddInvestor = () => {
+      if (ls.isVaultLockedForEdits({ restoreState, restoreNeeded })) return false;
+      engine.addInvestor({ ...template, id: "INV-PASS5-NEW", fullName: "Fictional Pass5 Investor" });
+      return true;
+    };
+    const tryAddApplication = () => {
+      if (ls.isVaultLockedForEdits({ restoreState, restoreNeeded })) return false;
+      const app = saved.applications[0]!;
+      engine.restoreState(saved);
+      engine.createApplication({
+        ipoId: app.ipoId,
+        investorId: app.investorId,
+        dematId: app.dematId,
+        bankId: app.bankId,
+        category: app.category,
+        lots: app.lots,
+        timestamp: PROTOTYPE_NOW_ISO,
+        submitted: false,
+      });
+      return true;
+    };
+    expect(tryAddInvestor()).toBe(false);
+    expect(tryAddApplication()).toBe(false);
+    expect(JSON.stringify(engine.exportState())).toBe(emptyBefore);
+    // Saved vault on disk untouched.
+    expect(JSON.stringify(loadLocalEncryptedCache(storage))).toBe(cacheBefore);
+
+    // Unlock with the vault passphrase: exact saved data restored intact.
+    const restored = await ls.decryptLocalCacheSnapshot(loadLocalEncryptedCache(storage)!, pass);
+    engine.restoreState(restored);
+    restoreState = "done";
+    restoreNeeded = false;
+    expect(ls.isVaultLockedForEdits({ restoreState, restoreNeeded })).toBe(false);
+    expect(JSON.stringify(engine.exportState())).toBe(JSON.stringify(saved));
+    expect(JSON.stringify(loadLocalEncryptedCache(storage))).toBe(cacheBefore);
+
+    // After unlock, edits are allowed again.
+    expect(tryAddInvestor()).toBe(true);
+    expect(engine.investors.has("INV-PASS5-NEW")).toBe(true);
+
+    // Recovery path: locked again, user restores a valid offline encrypted backup instead.
+    restoreState = "pending";
+    restoreNeeded = true;
+    const engine2 = new CapitalLedgerEngine();
+    const backupJson = JSON.stringify(await encryptBackup(saved, "fictional-backup-pass5", PROTOTYPE_NOW_ISO));
+    const { decryptBackup } = await import("./backup");
+    const fromBackup = await decryptBackup(backupJson, "fictional-backup-pass5");
+    engine2.restoreState(fromBackup);
+    // Mirrors handleRestoreBackup(): clear the gate, mark restore done, then persist.
+    restoreNeeded = false;
+    restoreState = "done";
+    expect(ls.isVaultLockedForEdits({ restoreState, restoreNeeded })).toBe(false);
+    expect(ls.canPersistLocalSnapshot({ restoreState, restoreNeeded })).toBe(true);
+    expect(JSON.stringify(engine2.exportState())).toBe(JSON.stringify(saved));
+    await ls.persistLocalMutation({
+      snapshot: engine2.exportState(),
+      passphrase: "fictional-backup-pass5",
+      deviceKey: false,
+      baseRevision: 4,
+      deviceId: "dev-pass5",
+      nowIso: PROTOTYPE_NOW_ISO,
+      storage,
+    });
+    const afterBackup = await ls.decryptLocalCacheSnapshot(loadLocalEncryptedCache(storage)!, "fictional-backup-pass5");
+    expect(JSON.stringify(afterBackup)).toBe(JSON.stringify(saved));
+  });
+});

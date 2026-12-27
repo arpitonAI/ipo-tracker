@@ -63,6 +63,7 @@ import {
   shouldFlushOutboxOnStartup,
   canPersistLocalSnapshot,
   canRunAutomaticFeedRefresh,
+  isVaultLockedForEdits,
   outboxFlushLeavesDirty,
 } from "./services/localState";
 import { readV1CloudDatabase, V1_CLOUD_BACKUP_PRESERVE_KEY } from "./services/v1CloudImport";
@@ -251,6 +252,27 @@ export default function App({ clock }: AppProps = {}) {
       .catch(() => {
         setLocalPersistWarning("Local encrypted save failed. Export an encrypted backup now.");
       });
+  };
+
+  /**
+   * Pass 5 (ChatGPT P1): shared guard for EVERY edit / mutation entry point. Edits are refused while
+   * the startup local restore is still pending OR a passphrase-locked local vault is waiting to be
+   * unlocked, because any in-memory change made now would be silently replaced when the saved vault
+   * is restored (engine.restoreState). Returns true when the caller must stop without mutating.
+   */
+  const guardVaultLockedForEdits = (): boolean => {
+    if (
+      !isVaultLockedForEdits({
+        restoreState: localRestoreStateRef.current,
+        restoreNeeded: localRestoreNeededRef.current,
+      })
+    ) {
+      return false;
+    }
+    setLocalPersistWarning(
+      "Saved data on this device is locked until it is restored. Enter the vault passphrase (or restore an offline backup .json) before making changes."
+    );
+    return true;
   };
 
   /** Writes the clean cache only after a cloud write/pull has been confirmed. */
@@ -492,12 +514,14 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const handleDelay24h = (ipoId: string) => {
+    if (guardVaultLockedForEdits()) return;
     const entry = engine.delayUnlockBy24h(ipoId, nowIso());
     commitLocalMutation();
     notify(`Unlock delayed +24h to ${entry.newUnlockDatetime.slice(0, 16).replace("T", " ")} IST`);
   };
 
   const handleBulkFlagBankDelay = (ipoId: string) => {
+    if (guardVaultLockedForEdits()) return;
     let count = 0;
     let skippedDrafts = 0;
     const failures: string[] = [];
@@ -615,6 +639,15 @@ export default function App({ clock }: AppProps = {}) {
       setRestoreJsonText("");
       setRestoreFileText("");
       setRestoreFileName("");
+      // Pass 5 (Gemini cleanup): a valid offline backup restore resolves a passphrase-locked local
+      // vault, so clear the unlock gate and mark the startup restore done BEFORE persisting.
+      if (localRestoreNeededRef.current || localRestoreStateRef.current !== "done") {
+        setLocalRestoreNeeded(false);
+        setLocalRestoreError(null);
+        setLocalRestorePassphrase("");
+        localRestoreStateRef.current = "done";
+        setLocalRestoreTick((t) => t + 1);
+      }
       commitLocalMutation();
       setBackupStatus(
         `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
@@ -788,6 +821,7 @@ export default function App({ clock }: AppProps = {}) {
 
   // Load live NSE IPO feed non-destructively (only after the local vault restore has finished)
   const handleRefreshLiveFeed = async () => {
+    if (guardVaultLockedForEdits()) return;
     try {
       const feed = await fetchLiveIpoFeed(import.meta.env.BASE_URL);
       const res = mergeLiveFeedIntoEngine(engine, feed, todayDateStr());
@@ -935,6 +969,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const handlePushToCloud = async (forceOverride = false) => {
+    if (guardVaultLockedForEdits()) return;
     if (!authUser) return;
     if (syncPassphrase.length < MIN_PASSPHRASE_LENGTH) {
       setSyncMessage(`Enter a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) to encrypt before syncing.`);
@@ -1046,6 +1081,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const handlePullFromCloud = async () => {
+    if (guardVaultLockedForEdits()) return;
     if (!cloudVaultDoc) {
       setSyncMessage("No cloud vault exists yet for this account.");
       return;
@@ -1089,6 +1125,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const handleMigrateV1Local = () => {
+    if (guardVaultLockedForEdits()) return;
     try {
       const raw = localStorage.getItem(V1_LOCALSTORAGE_KEY);
       if (!raw) {
@@ -1131,6 +1168,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const handleLoadSampleData = () => {
+    if (guardVaultLockedForEdits()) return;
     const demo = createSeededEngine();
     demo.syncTimelineEstimates(nowIso());
     engine.restoreState(demo.exportState());
@@ -1198,6 +1236,110 @@ export default function App({ clock }: AppProps = {}) {
             }}>
             <Unlock size={15} /> Unlock Vault
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  // Pass 5 (ChatGPT P1): while a passphrase-locked local vault is waiting to be unlocked, show ONLY a
+  // blocking unlock / restore gate. The normal screens (and every edit path) stay unreachable until
+  // the vault is unlocked with its passphrase or replaced by a valid offline backup restore.
+  if (localRestoreNeeded) {
+    return (
+      <div className="vault-gate" role="dialog" aria-modal="true" aria-labelledby="vault-gate-title">
+        <div className="vault-gate-panel">
+          <div className="card form-stack">
+            <div style={{ textAlign: "center" }}>
+              <Lock size={32} color="#0F172A" style={{ marginBottom: 8 }} />
+              <div id="vault-gate-title" style={{ fontSize: 18, fontWeight: 700 }}>Saved data on this device is locked</div>
+              <div style={{ fontSize: 13, color: "#64748B", marginTop: 6 }}>
+                This device has an encrypted local copy. Enter the vault passphrase to unlock it. Editing is disabled until the saved data is restored, so nothing saved here can be overwritten.
+              </div>
+            </div>
+            <label className="field-label" htmlFor="vault-gate-passphrase">Vault passphrase</label>
+            <input
+              id="vault-gate-passphrase"
+              type="password"
+              className="search-input"
+              autoComplete="off"
+              value={localRestorePassphrase}
+              onChange={(e) => setLocalRestorePassphrase(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleRestoreLocalCache();
+              }}
+              placeholder="Vault passphrase"
+            />
+            {localRestoreError && <div className="inline-error" role="alert">{localRestoreError}</div>}
+            <button className="btn btn-primary" onClick={() => void handleRestoreLocalCache()}>
+              <Unlock size={15} /> Unlock &amp; restore saved data
+            </button>
+            {localPersistWarning && <div className="inline-error" role="alert">{localPersistWarning}</div>}
+          </div>
+
+          <div className="card form-stack">
+            <div style={{ fontSize: 14, fontWeight: 700 }}>Forgot the passphrase? Restore an offline backup (.json)</div>
+            <div style={{ fontSize: 12, color: "#64748B", lineHeight: 1.5 }}>
+              A valid encrypted backup replaces the locked copy on this device with the backup contents.
+            </div>
+            <input
+              type="file"
+              accept=".json,application/json"
+              aria-label="Choose backup .json file"
+              style={{ fontSize: 12, width: "100%" }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  setRestoreFileText(String(reader.result ?? ""));
+                  setRestoreFileName(file.name);
+                };
+                reader.readAsText(file);
+              }}
+            />
+            {restoreFileName && (
+              <div style={{ fontSize: 12, color: "#334155" }}>Selected file: {restoreFileName}</div>
+            )}
+            <textarea
+              className="search-input"
+              rows={3}
+              placeholder="Or paste encrypted backup JSON here..."
+              value={restoreJsonText}
+              onChange={(e) => setRestoreJsonText(e.target.value)}
+              style={{ fontSize: 12, fontFamily: "monospace" }}
+            />
+            <label className="field-label" htmlFor="vault-gate-backup-passphrase">Backup passphrase</label>
+            <input
+              id="vault-gate-backup-passphrase"
+              type="password"
+              className="search-input"
+              autoComplete="off"
+              placeholder="Passphrase used when the backup was exported"
+              value={restorePassphrase}
+              onChange={(e) => setRestorePassphrase(e.target.value)}
+            />
+            <button
+              className="btn"
+              disabled={!restoreJsonText.trim() && !restoreFileText.trim()}
+              onClick={() => void handleRestoreBackup(restoreJsonText.trim() ? restoreJsonText : restoreFileText)}
+            >
+              <Upload size={13} /> Restore from Backup
+            </button>
+            {backupStatusMsg && (
+              <div
+                role={backupStatusError ? "alert" : "status"}
+                style={{
+                  padding: 10,
+                  borderRadius: 8,
+                  background: backupStatusError ? "#FEF2F2" : "#F0FDFA",
+                  color: backupStatusError ? "#B91C1C" : "#0F766E",
+                  fontSize: 12,
+                }}
+              >
+                {backupStatusMsg}
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -1366,6 +1508,7 @@ export default function App({ clock }: AppProps = {}) {
                 <button
                   className="btn btn-sm"
                   onClick={() => {
+                    if (guardVaultLockedForEdits()) return;
                     engine.verifyIpoTimeline({
                       ipoId: activeIpo.id,
                       verifiedAt: nowIso(),
@@ -1396,6 +1539,7 @@ export default function App({ clock }: AppProps = {}) {
                       const on = (extraQuotas[activeIpo.id] ?? []).includes(q) || (q === "shareholder" ? activeIpo.quotas.shareholder.enabled : q === "employee" ? activeIpo.quotas.employee.enabled : activeIpo.quotas.policyholder.enabled);
                       return (
                         <button key={q} className={`pill ${on ? "active" : ""}`} aria-pressed={on} onClick={() => {
+                          if (guardVaultLockedForEdits()) return;
                           // Pass 4: quotas toggle both ON and OFF.
                           const quotaKey = q as "shareholder" | "employee" | "policyholder";
                           const ipo = engine.ipos.get(activeIpo.id);
@@ -1752,7 +1896,7 @@ export default function App({ clock }: AppProps = {}) {
                         {!selectMode && (
                           <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
                             {!app.submitted && (
-                              <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); try { engine.submitApplication(app.id, nowIso()); commitLocalMutation(); notify("Application submitted"); } catch (err) { notify(err instanceof Error ? err.message : "Submit failed"); } }}>Mark submitted</button>
+                              <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); if (guardVaultLockedForEdits()) return; try { engine.submitApplication(app.id, nowIso()); commitLocalMutation(); notify("Application submitted"); } catch (err) { notify(err instanceof Error ? err.message : "Submit failed"); } }}>Mark submitted</button>
                             )}
                             {pos.confirmedBlockedPaisa === 0 && app.allotmentStatus === "not_checked" && (
                               <button className="btn btn-sm btn-primary" onClick={(e) => { e.stopPropagation(); setBlockAppId(app.id); setBlockRef(""); setBlockDate(todayDateStr()); setBlockError(null); }}>Confirm bank block</button>
@@ -2034,7 +2178,7 @@ export default function App({ clock }: AppProps = {}) {
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
-                  {!app.submitted && <button className="btn btn-sm" onClick={() => { try { engine.submitApplication(app.id, nowIso()); commitLocalMutation(); notify("Application submitted"); } catch (err) { notify(err instanceof Error ? err.message : "Submit failed"); } }}>Mark submitted</button>}
+                  {!app.submitted && <button className="btn btn-sm" onClick={() => { if (guardVaultLockedForEdits()) return; try { engine.submitApplication(app.id, nowIso()); commitLocalMutation(); notify("Application submitted"); } catch (err) { notify(err instanceof Error ? err.message : "Submit failed"); } }}>Mark submitted</button>}
                   <button className="btn btn-sm btn-primary" onClick={() => { setBlockAppId(app.id); setBlockRef(""); setBlockDate(todayDateStr()); setBlockError(null); }}>Confirm bank block</button>
                   <button className="btn btn-sm" onClick={() => openExceptionSheet(app.id)}>Settlement</button>
                   <button className="btn btn-sm" onClick={() => openIpoWorkspace(app.ipoId, "allotments")}>Check allotment</button>
@@ -2254,6 +2398,7 @@ export default function App({ clock }: AppProps = {}) {
             disabled={!app.submitted}
             title={app.submitted ? undefined : "Draft application — submit it before recording bank confirmations"}
             onClick={() => {
+              if (guardVaultLockedForEdits()) return;
               const parsedPaisa = parseRupeeInputToPaisa(overrideAmountRs);
               if (parsedPaisa === null || parsedPaisa <= 0) {
                 notify("Enter a valid positive rupee amount (e.g. 1,35,000)");
@@ -2329,6 +2474,7 @@ export default function App({ clock }: AppProps = {}) {
               className="btn"
               style={{ color: "#B45309", borderColor: "#FDE68A", background: "#FFFBEB" }}
               onClick={() => {
+                if (guardVaultLockedForEdits()) return;
                 try {
                   engine.appendCapitalEvent({
                     idempotencyKey: `flag-exc-${app.id}-${Date.now()}`,
@@ -2356,6 +2502,7 @@ export default function App({ clock }: AppProps = {}) {
               <button
                 className="btn"
                 onClick={() => {
+                  if (guardVaultLockedForEdits()) return;
                   try {
                     engine.appendCapitalEvent({
                       idempotencyKey: `clear-exc-${app.id}-${engine.capitalEvents.length}`,
@@ -2395,6 +2542,7 @@ export default function App({ clock }: AppProps = {}) {
               <button
                 className="btn"
                 onClick={() => {
+                  if (guardVaultLockedForEdits()) return;
                   const parsed = parseRupeeInputToPaisa(refundAmountRs);
                   if (parsed === null || parsed <= 0) {
                     notify("Enter a valid positive refund amount");
@@ -2431,6 +2579,7 @@ export default function App({ clock }: AppProps = {}) {
               className="btn"
               style={{ color: "#B91C1C", borderColor: "#FECACA", background: "#FEF2F2" }}
               onClick={() => {
+                if (guardVaultLockedForEdits()) return;
                 try {
                   engine.appendCapitalEvent({
                     idempotencyKey: `undo-${lastBankEv.eventId}-${Date.now()}`,
@@ -2836,6 +2985,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const saveInvestorForm = async () => {
+    if (guardVaultLockedForEdits()) return;
     if (!investorForm) return;
     const name = investorForm.fullName.trim();
     if (!name) {
@@ -2949,6 +3099,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const saveIpoForm = () => {
+    if (guardVaultLockedForEdits()) return;
     if (!ipoForm) return;
     const name = ipoForm.name.trim();
     const upper = parseRupeeInputToPaisa(ipoForm.upperRs);
@@ -3078,6 +3229,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const applyProposedTimeline = (change: ProposedTimelineChange) => {
+    if (guardVaultLockedForEdits()) return;
     try {
       const ipo = engine.ipos.get(change.ipoId);
       if (!ipo) return;
@@ -3101,6 +3253,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const confirmBankBlock = (appId: string, ref: string, bankDate: string) => {
+    if (guardVaultLockedForEdits()) return;
     const app = engine.applications.get(appId);
     if (!app) return;
     if (!ref.trim()) throw new Error("Enter the bank reference for this block.");
@@ -3117,6 +3270,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const recordManualAllotment = () => {
+    if (guardVaultLockedForEdits()) return;
     if (!manualAllotAppId) return;
     const app = engine.applications.get(manualAllotAppId);
     if (!app) return;
@@ -3142,6 +3296,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const importPublishedAllotments = async (ipoId: string) => {
+    if (guardVaultLockedForEdits()) return;
     setAllotmentCheckBusy(true);
     setAllotmentCheckMsg(null);
     try {
@@ -3205,6 +3360,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const runLiveAllotmentCheck = async (ipoId: string) => {
+    if (guardVaultLockedForEdits()) return;
     setAllotmentCheckBusy(true);
     setAllotmentCheckMsg(null);
     try {
@@ -3287,6 +3443,7 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   const handleImportV1Cloud = async () => {
+    if (guardVaultLockedForEdits()) return;
     if (!authUser) {
       setBackupStatus("Sign in with Google first to read legacy v1 cloud data.", true);
       return;
@@ -3484,6 +3641,7 @@ export default function App({ clock }: AppProps = {}) {
               <input type="date" className="search-input" value={blockDate} onChange={(e) => setBlockDate(e.target.value)} />
               {blockError && <div className="inline-error" role="alert">{blockError}</div>}
               <button className="btn btn-primary" onClick={() => {
+                if (guardVaultLockedForEdits()) return;
                 try {
                   confirmBankBlock(app.id, blockRef, blockDate);
                   setBlockAppId(null);
@@ -3578,17 +3736,6 @@ export default function App({ clock }: AppProps = {}) {
           </div>
         )}
 
-        {localRestoreNeeded && (
-          <div className="content" style={{ paddingBottom: 0 }}>
-            <div className="card form-stack">
-              <div style={{ fontSize: 14, fontWeight: 700 }}>Restore saved data on this device</div>
-              <div style={{ fontSize: 12, color: "#475569" }}>This device has an encrypted local copy. Enter the vault passphrase to load it before cloud sync decides anything.</div>
-              <input type="password" className="search-input" value={localRestorePassphrase} onChange={(e) => setLocalRestorePassphrase(e.target.value)} placeholder="Vault passphrase" />
-              {localRestoreError && <div className="inline-error" role="alert">{localRestoreError}</div>}
-              <button className="btn btn-primary" onClick={() => void handleRestoreLocalCache()}>Restore local data</button>
-            </div>
-          </div>
-        )}
         {localPersistWarning && (
           <div className="content" style={{ paddingBottom: 0 }}><div className="inline-error" role="alert">{localPersistWarning}</div></div>
         )}
@@ -3715,6 +3862,7 @@ export default function App({ clock }: AppProps = {}) {
               className="btn btn-primary"
               disabled={selectedIds.size === 0}
               onClick={() => {
+                if (guardVaultLockedForEdits()) return;
                 let created = 0;
                 const errs: Array<{ investor: string; reason: string }> = [];
                 const succeededIds = new Set<string>();

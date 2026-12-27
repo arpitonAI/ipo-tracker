@@ -416,3 +416,21 @@ body {
 @media (max-width: 420px) {
   .form-grid-2 { grid-template-columns: 1fr; }
 }
+
+/* Pass 5: blocking unlock gate while a passphrase-locked local vault awaits restore */
+.vault-gate {
+  min-height: 100vh;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 24px 16px;
+  background: #F8FAFC;
+}
+.vault-gate-panel {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 24px;
+}
