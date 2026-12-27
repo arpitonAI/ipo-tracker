@@ -1441,5 +1441,38 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
       expect(rows.find((r) => r.applicationId === appA.id)!.group).toBe("allotted");
       expect(rows.find((r) => r.applicationId === appB.id)!.group).toBe("not_allotted");
     }
+
+    // E: Progressive 3-state run — pending, partially queried, then fully queried
+    {
+      const { a, b, appA, appB, pairTargets } = makeSharedPair("SP-PROG", makePan(140));
+
+      // State 1: neither entry queried yet -> no false verification rows
+      expect(buildAllotmentPreviewRows(pairTargets, {})).toEqual([]);
+
+      // State 2: only one entry queried -> the entire shared-PAN group requires verification
+      const partial = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+      });
+      expectWholeGroupVerification(partial, [appA.id, appB.id]);
+
+      // State 3: both entries queried with consistent records -> normal 1:1 matching
+      const complete = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+        [b.id]: { acctId: b.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+      });
+      expect(complete).toHaveLength(2);
+      const rowA = complete.find((r) => r.applicationId === appA.id)!;
+      const rowB = complete.find((r) => r.applicationId === appB.id)!;
+      expect(rowA).toBeDefined();
+      expect(rowB).toBeDefined();
+      expect(rowA.group).toBe("allotted");
+      expect(rowA.allottedShares).toBe(150);
+      expect(rowB.group).toBe("not_allotted");
+      expect(rowB.allottedShares).toBe(0);
+      for (const row of complete) {
+        expect(row.needsManualPick).toBe(false);
+        expect(row.selectable).toBe(true);
+      }
+    }
   });
 });

@@ -507,6 +507,7 @@ export function buildAllotmentPreviewRows(
   for (const [panKey, groupTargets] of targetsByPan) {
     if (groupTargets.length < 2) continue;
     const items = groupTargets.map((t) => resultsByInvestorId[t.investor.id]);
+    if (items.every((it) => !it)) continue;
     let inconsistent = items.some((it) => !it);
     if (!inconsistent) {
       const first = items[0]!;
@@ -566,7 +567,7 @@ export function buildAllotmentPreviewRows(
           allottedShares: 0,
           error: SHARED_PAN_CONFLICT_MESSAGE,
           group: "verification_required",
-          needsManualPick: true,
+          needsManualPick: false,
           candidateRecords: candidates,
           selectable: false,
           selected: false,

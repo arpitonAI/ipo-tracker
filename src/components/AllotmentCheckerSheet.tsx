@@ -918,7 +918,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                 )}
 
                 {/* Multi-bid same-share tie manual pick */}
-                {row.needsManualPick && row.candidateRecords && (
+                {row.needsManualPick && row.hasApplication && row.candidateRecords && row.candidateRecords.length > 0 && (
                   <div style={{ background: "#FFFBEB", padding: 8, borderRadius: 8, display: "flex", flexDirection: "column", gap: 6 }}>
                     <div style={{ fontSize: 11, fontWeight: 700, color: "#92400E" }}>
                       Ambiguous or unmatched registrar record — pick outcome for this bid:
