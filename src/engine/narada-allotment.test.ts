@@ -22,8 +22,10 @@ import {
   applyAllotmentPreviewToEngine,
   BIGSHARE_BATCH_GAP_MS,
   buildAllotmentPreviewRows,
+  MAX_AUTO_RETRY_WAIT_MS,
   MAX_RETRY_AFTER_MS,
   mergeRetryAfterMs,
+  SHARED_PAN_CONFLICT_MESSAGE,
   resolveManualMultiBidPick,
   RETRY_BACKOFF_MS,
   runAllotmentCheckBatch,
@@ -1206,18 +1208,23 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     expect(okVerify.verified).toBe(true);
   });
 
-  it("#139 ChatGPT P2 + Gemini Polish: Retry-After retains maximum across batches and caps at 30 seconds", async () => {
+  it("#139 ChatGPT Pass 2 P1: Retry-After keeps the exact maximum, sleeps fully when <= 30s, and never retries early when > 30s", async () => {
     expect(mergeRetryAfterMs(undefined, 8000)).toBe(8000);
     expect(mergeRetryAfterMs(8000, 2000)).toBe(8000);
-    expect(mergeRetryAfterMs(8000, 120_000)).toBe(MAX_RETRY_AFTER_MS);
+    // A longer Retry-After is retained exactly — never clamped down to 30s
+    expect(mergeRetryAfterMs(8000, 120_000)).toBe(120_000);
+    expect(mergeRetryAfterMs(120_000, 2000)).toBe(120_000);
+    expect(mergeRetryAfterMs(undefined, 120_000)).toBe(120_000);
+    expect(MAX_AUTO_RETRY_WAIT_MS).toBe(30_000);
     expect(MAX_RETRY_AFTER_MS).toBe(30_000);
 
-    // Multi-batch rate-limit test: Batch 1 returns Retry-After 8s, Batch 2 returns Retry-After 2s -> retry sleeps 8000ms
     const targets: CheckerInvestorTarget[] = [];
     for (let i = 1; i <= 10; i++) {
       const pan = makePan(50 + i);
       targets.push({ investor: makeInvestor(`INV-R${i}`, `Rate ${i}`, pan), pan, applications: [] });
     }
+
+    // Multi-batch rate-limit test: Batch 1 returns Retry-After 8s, Batch 2 returns Retry-After 2s -> retry sleeps 8000ms
     const sleeps1: number[] = [];
     let callIdx = 0;
     await runAllotmentCheckBatch({
@@ -1245,25 +1252,23 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     expect(sleeps1).toContain(8000);
     expect(sleeps1).not.toContain(2000);
 
-    // Extreme Retry-After (120s) is capped at 30_000ms
-    const sleeps2: number[] = [];
-    let firstExtreme = true;
-    await runAllotmentCheckBatch({
+    // Retry-After exactly 30s (<= limit): sleep the FULL 30s, then retry
+    const sleeps30: number[] = [];
+    let calls30 = 0;
+    const res30 = await runAllotmentCheckBatch({
       registrar: "kfintech",
-      companyId: "C-CAP",
-      companyName: "Cap IPO",
+      companyId: "C-30",
+      companyName: "Thirty IPO",
       targets: targets.slice(0, 3),
       firebaseIdToken: "tok",
       signal: new AbortController().signal,
-      sleepFn: async (ms) => { sleeps2.push(ms); },
+      sleepFn: async (ms) => { sleeps30.push(ms); },
       callWorkerFn: async (payload) => {
-        if (firstExtreme) {
-          firstExtreme = false;
-          throw new WorkerHttpError("Extreme retry-after", 429, 120_000);
-        }
+        calls30++;
+        if (calls30 === 1) throw new WorkerHttpError("Rate limited 30s", 429, 30_000);
         return {
           registrar: "kfintech",
-          matchedCompany: { id: "C-CAP", name: "Cap IPO" },
+          matchedCompany: { id: "C-30", name: "Thirty IPO" },
           availableCompanies: [],
           results: payload.items.map((it) => ({
             acctId: it.acctId, status: "not_found" as const, allottedShares: 0, appliedShares: 0,
@@ -1271,7 +1276,170 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
         };
       },
     });
-    expect(sleeps2).toContain(30_000);
+    expect(sleeps30).toEqual([30_000]);
+    expect(calls30).toBe(2);
+    expect(res30.failedInvestorIds).toEqual([]);
+
+    // Retry-After 120s (> 30s): NO automatic retry (never at 30s); exact 120s reported on each item
+    const sleeps2: number[] = [];
+    let calls2 = 0;
+    const res120 = await runAllotmentCheckBatch({
+      registrar: "kfintech",
+      companyId: "C-CAP",
+      companyName: "Cap IPO",
+      targets: targets.slice(0, 3),
+      firebaseIdToken: "tok",
+      signal: new AbortController().signal,
+      sleepFn: async (ms) => { sleeps2.push(ms); },
+      callWorkerFn: async () => {
+        calls2++;
+        throw new WorkerHttpError("Extreme retry-after", 429, 120_000);
+      },
+    });
+    expect(calls2).toBe(1); // initial request only — no early automatic retry
+    expect(sleeps2).not.toContain(30_000);
     expect(sleeps2).not.toContain(120_000);
+    expect(sleeps2).toEqual([]);
+    expect(res120.failedInvestorIds).toHaveLength(3);
+    for (const t of targets.slice(0, 3)) {
+      const item = res120.resultsByInvestorId[t.investor.id]!;
+      expect(item.status).toBe("rate_limited");
+      expect(item.error).toContain("Rate-limited by registrar — retry after 120s");
+    }
+
+    // Multi-batch: batch 1 says 120s, batch 2 says 2s -> max stays 120s, still no automatic retry
+    const sleeps3: number[] = [];
+    let calls3 = 0;
+    const resMixed = await runAllotmentCheckBatch({
+      registrar: "kfintech",
+      companyId: "C-MIX",
+      companyName: "Mixed IPO",
+      targets,
+      firebaseIdToken: "tok",
+      signal: new AbortController().signal,
+      sleepFn: async (ms) => { sleeps3.push(ms); },
+      callWorkerFn: async () => {
+        calls3++;
+        throw new WorkerHttpError("Rate limited", 429, calls3 === 1 ? 120_000 : 2000);
+      },
+    });
+    expect(calls3).toBe(2); // two initial batches only
+    expect(sleeps3).toEqual([]);
+    for (const t of targets) {
+      expect(resMixed.resultsByInvestorId[t.investor.id]!.error).toContain("retry after 120s");
+    }
+  });
+
+  it("#140 ChatGPT Pass 2 P1: shared-PAN groups with conflicting, missing, or mixed-status responses are verification_required", () => {
+    const engine = new CapitalLedgerEngine();
+    const ipo = makeTestIpo();
+    engine.addIpo(ipo);
+
+    const makeSharedPair = (prefix: string, pan: string) => {
+      const a = makeInvestor(`${prefix}-1`, `${prefix} Demat 1`, pan);
+      const b = makeInvestor(`${prefix}-2`, `${prefix} Demat 2`, pan);
+      engine.addInvestor(a);
+      engine.addInvestor(b);
+      const appA = engine.createApplication({
+        ipoId: ipo.id, investorId: a.id, dematId: a.defaultDematId, bankId: a.defaultBankId,
+        category: "retail", lots: 1, timestamp: "2026-12-19T10:04:00+05:30", submitted: true,
+      });
+      const appB = engine.createApplication({
+        ipoId: ipo.id, investorId: b.id, dematId: b.defaultDematId, bankId: b.defaultBankId,
+        category: "shareholder", lots: 2, timestamp: "2026-12-19T10:05:00+05:30", submitted: true,
+      });
+      const pairTargets: CheckerInvestorTarget[] = [
+        { investor: a, pan, applications: [appA] },
+        { investor: b, pan, applications: [appB] },
+      ];
+      return { a, b, appA, appB, pairTargets };
+    };
+
+    const expectWholeGroupVerification = (rows: ReturnType<typeof buildAllotmentPreviewRows>, appIds: string[]) => {
+      expect(rows).toHaveLength(appIds.length);
+      for (const id of appIds) {
+        const row = rows.find((r) => r.applicationId === id)!;
+        expect(row).toBeDefined();
+        expect(row.group).toBe("verification_required");
+        expect(row.needsManualPick).toBe(true);
+        expect(row.selectable).toBe(false);
+        expect(row.selected).toBe(false);
+        expect(row.error).toBe(SHARED_PAN_CONFLICT_MESSAGE);
+      }
+    };
+
+    const goodRecords = [
+      { appliedShares: 150, allottedShares: 150 },
+      { appliedShares: 300, allottedShares: 0 },
+    ];
+
+    // A: Conflicting records[] across two Demats sharing a PAN (second Demat reports a different outcome)
+    {
+      const { a, b, appA, appB, pairTargets } = makeSharedPair("SP-CONF", "EEEEE5555E");
+      const rows = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+        [b.id]: {
+          acctId: b.id, status: "allotted", allottedShares: 150, appliedShares: 150,
+          records: [
+            { appliedShares: 150, allottedShares: 150 },
+            { appliedShares: 300, allottedShares: 300 },
+          ],
+        },
+      });
+      expectWholeGroupVerification(rows, [appA.id, appB.id]);
+    }
+
+    // A2: Conflicting records[] lengths (second Demat response incomplete)
+    {
+      const { a, b, appA, appB, pairTargets } = makeSharedPair("SP-LEN", "FFFFF6666F");
+      const rows = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+        [b.id]: {
+          acctId: b.id, status: "allotted", allottedShares: 150, appliedShares: 150,
+          records: [{ appliedShares: 150, allottedShares: 150 }],
+        },
+      });
+      expectWholeGroupVerification(rows, [appA.id, appB.id]);
+    }
+
+    // B: Missing lookup result for one entry in a shared-PAN group
+    {
+      const { a, appA, appB, pairTargets } = makeSharedPair("SP-MISS", "GGGGG7777G");
+      const rows = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+      });
+      expectWholeGroupVerification(rows, [appA.id, appB.id]);
+    }
+
+    // C1: Mixed status allotted vs not_allotted
+    {
+      const { a, b, appA, appB, pairTargets } = makeSharedPair("SP-MIX1", "HHHHH8888H");
+      const rows = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+        [b.id]: { acctId: b.id, status: "not_allotted", allottedShares: 0, appliedShares: 150, records: goodRecords },
+      });
+      expectWholeGroupVerification(rows, [appA.id, appB.id]);
+    }
+
+    // C2: Mixed status allotted vs error (unavailable)
+    {
+      const { a, b, appA, appB, pairTargets } = makeSharedPair("SP-MIX2", "JJJJJ9999J");
+      const rows = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+        [b.id]: { acctId: b.id, status: "error", allottedShares: 0, appliedShares: 0, error: "Registrar unavailable" },
+      });
+      expectWholeGroupVerification(rows, [appA.id, appB.id]);
+    }
+
+    // D: Control — identical responses (same records in different order) still auto-match 1:1
+    {
+      const { a, b, appA, appB, pairTargets } = makeSharedPair("SP-OK", "KKKKK1111K");
+      const rows = buildAllotmentPreviewRows(pairTargets, {
+        [a.id]: { acctId: a.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: goodRecords },
+        [b.id]: { acctId: b.id, status: "allotted", allottedShares: 150, appliedShares: 150, records: [...goodRecords].reverse() },
+      });
+      expect(rows.find((r) => r.applicationId === appA.id)!.group).toBe("allotted");
+      expect(rows.find((r) => r.applicationId === appB.id)!.group).toBe("not_allotted");
+    }
   });
 });

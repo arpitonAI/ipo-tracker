@@ -26,17 +26,27 @@ export const BATCH_SIZE_BY_REGISTRAR: Record<SupportedRegistrar, number> = {
 
 export const BIGSHARE_BATCH_GAP_MS = 800;
 export const RETRY_BACKOFF_MS = [1500, 4000] as const;
-export const MAX_RETRY_AFTER_MS = 30_000;
+/** Longest registrar/Worker Retry-After the checker will wait automatically before retrying. */
+export const MAX_AUTO_RETRY_WAIT_MS = 30_000;
+/** Back-compat alias for the automatic-wait limit. Never used to shorten a Retry-After value. */
+export const MAX_RETRY_AFTER_MS = MAX_AUTO_RETRY_WAIT_MS;
+
+export const SHARED_PAN_CONFLICT_MESSAGE =
+  "Conflicting or incomplete registrar responses for shared PAN — manual verification required";
+
+export function rateLimitedRetryNotice(retryAfterSeconds: number): string {
+  return `Rate-limited by registrar — retry after ${retryAfterSeconds}s`;
+}
 
 /**
- * ChatGPT P2 + Gemini Polish:
- * Retains the maximum Retry-After across batches in a pass, capped at 30 seconds so a shorter
- * later header never overwrites a longer one and an extreme upstream header never stalls the UI.
+ * ChatGPT Pass 2 P1:
+ * Retains the EXACT maximum Retry-After across batches in a pass. A shorter later header never
+ * overwrites a longer one, and a long header is never clamped down (the retry loop decides whether
+ * the full delay is short enough to wait automatically).
  */
 export function mergeRetryAfterMs(currentMax: number | undefined, nextMs: number | undefined): number | undefined {
   if (nextMs === undefined || !Number.isFinite(nextMs) || nextMs <= 0) return currentMax;
-  const clamped = Math.min(MAX_RETRY_AFTER_MS, Math.max(0, nextMs));
-  return currentMax === undefined ? clamped : Math.max(currentMax, clamped);
+  return currentMax === undefined ? nextMs : Math.max(currentMax, nextMs);
 }
 export const MAX_RETRIES = 2;
 
@@ -307,7 +317,33 @@ export async function runAllotmentCheckBatch(
     });
     if (retryable.length === 0) break;
 
-    const backoff = Math.min(MAX_RETRY_AFTER_MS, Math.max(RETRY_BACKOFF_MS[attempt] ?? 4000, maxRetryAfterMs ?? 0));
+    const requiredDelayMs = Math.max(RETRY_BACKOFF_MS[attempt] ?? 4000, maxRetryAfterMs ?? 0);
+
+    // ChatGPT Pass 2 P1: never retry earlier than the registrar's Retry-After. If the full required
+    // delay exceeds the automatic-wait limit, stop automatic retries now, keep the exact wait, and
+    // tell the user when a manual retry is allowed ("Retry failed").
+    if (requiredDelayMs > MAX_AUTO_RETRY_WAIT_MS) {
+      const retryAfterSeconds = Math.ceil(requiredDelayMs / 1000);
+      const notice = rateLimitedRetryNotice(retryAfterSeconds);
+      for (const entry of retryable) {
+        const prev = resultsByPan.get(entry.pan);
+        fanOut(
+          entry.pan,
+          {
+            acctId: entry.representativeId,
+            status: prev?.status === "error" ? "error" : "rate_limited",
+            allottedShares: 0,
+            appliedShares: 0,
+            error: prev?.error ? `${notice} (${prev.error})` : notice,
+          },
+          entry.targets
+        );
+      }
+      emitProgress(false);
+      break;
+    }
+
+    const backoff = requiredDelayMs;
     maxRetryAfterMs = undefined;
     await sleep(backoff, params.signal);
     if (params.signal.aborted) break;
@@ -366,6 +402,24 @@ function groupForMapped(mapped: MappedWorkerAllotment): PreviewGroup {
   return "error";
 }
 
+type MaybeNumberedRecord = WorkerAllotmentRecord & {
+  applicationNumber?: unknown;
+  applicationNo?: unknown;
+  applNo?: unknown;
+};
+
+/** Stable signature of one registrar record: applied/allotted shares plus application number when present. */
+function recordSignature(rec: WorkerAllotmentRecord): string {
+  const r = rec as MaybeNumberedRecord;
+  const appNo = r.applicationNumber ?? r.applicationNo ?? r.applNo ?? "";
+  return `${r.appliedShares}|${r.allottedShares}|${String(appNo)}`;
+}
+
+/** Order-independent signature of a response's records[] (duplicates kept, so lengths matter). */
+function responseSignature(item: WorkerCheckItem): string {
+  return (item.records ?? []).map(recordSignature).sort().join(";");
+}
+
 /**
  * Builds the sorted, read-only preview rows from Worker results and investor targets.
  * Handles:
@@ -384,7 +438,8 @@ export function buildAllotmentPreviewRows(
     target: CheckerInvestorTarget,
     app: ApplicationRecord,
     item: WorkerCheckItem,
-    candidateRecords: WorkerAllotmentRecord[]
+    candidateRecords: WorkerAllotmentRecord[],
+    explanation?: string
   ) => {
     rows.push({
       rowKey: `app:${app.id}`,
@@ -398,6 +453,7 @@ export function buildAllotmentPreviewRows(
       hasApplication: true,
       workerStatus: item.status,
       allottedShares: 0,
+      error: explanation,
       group: "verification_required",
       needsManualPick: true,
       candidateRecords,
@@ -435,6 +491,51 @@ export function buildAllotmentPreviewRows(
     });
   };
 
+  // ChatGPT Pass 2 P1: shared-PAN consistency check across ALL investor/Demat entries sharing a PAN.
+  // The runner normally fans one lookup out to every entry, but if the per-entry responses ever
+  // disagree (different status, scalar shares, or records[]), or one entry has no lookup result,
+  // the whole PAN group must be verified manually instead of trusting the first entry's response.
+  const targetsByPan = new Map<string, CheckerInvestorTarget[]>();
+  for (const target of targets) {
+    const key = normalizePan(target.pan) || `inv:${target.investor.id}`;
+    const list = targetsByPan.get(key);
+    if (list) list.push(target);
+    else targetsByPan.set(key, [target]);
+  }
+  const inconsistentSharedPans = new Set<string>();
+  const sharedPanCandidates = new Map<string, WorkerAllotmentRecord[]>();
+  for (const [panKey, groupTargets] of targetsByPan) {
+    if (groupTargets.length < 2) continue;
+    const items = groupTargets.map((t) => resultsByInvestorId[t.investor.id]);
+    let inconsistent = items.some((it) => !it);
+    if (!inconsistent) {
+      const first = items[0]!;
+      const firstSig = responseSignature(first);
+      inconsistent = items.some(
+        (it) =>
+          it!.status !== first.status ||
+          it!.appliedShares !== first.appliedShares ||
+          it!.allottedShares !== first.allottedShares ||
+          responseSignature(it!) !== firstSig
+      );
+    }
+    if (inconsistent) {
+      inconsistentSharedPans.add(panKey);
+      const seen = new Set<string>();
+      const candidates: WorkerAllotmentRecord[] = [];
+      for (const it of items) {
+        for (const rec of it?.records ?? []) {
+          const k = recordSignature(rec);
+          if (!seen.has(k)) {
+            seen.add(k);
+            candidates.push(rec);
+          }
+        }
+      }
+      sharedPanCandidates.set(panKey, candidates);
+    }
+  }
+
   // Group application-bearing targets by normalized PAN so shared PANs across two Demats/investors
   // are matched 1:1 against the same registrar records[] without double-assigning a single record.
   const panGroups = new Map<
@@ -443,6 +544,41 @@ export function buildAllotmentPreviewRows(
   >();
 
   for (const target of targets) {
+    const targetPanKey = normalizePan(target.pan) || `inv:${target.investor.id}`;
+    if (inconsistentSharedPans.has(targetPanKey)) {
+      const candidates = sharedPanCandidates.get(targetPanKey) ?? [];
+      const item: WorkerCheckItem = resultsByInvestorId[target.investor.id] ?? {
+        acctId: target.investor.id,
+        status: "error",
+        allottedShares: 0,
+        appliedShares: 0,
+      };
+      if (target.applications.length === 0) {
+        rows.push({
+          rowKey: `inv:${target.investor.id}`,
+          investorId: target.investor.id,
+          investorFullName: target.investor.fullName,
+          maskedPan: target.investor.maskedPan,
+          sharesApplied: item.appliedShares,
+          isDraft: false,
+          hasApplication: false,
+          workerStatus: item.status,
+          allottedShares: 0,
+          error: SHARED_PAN_CONFLICT_MESSAGE,
+          group: "verification_required",
+          needsManualPick: true,
+          candidateRecords: candidates,
+          selectable: false,
+          selected: false,
+        });
+        continue;
+      }
+      for (const app of target.applications) {
+        pushVerificationRequired(target, app, item, candidates, SHARED_PAN_CONFLICT_MESSAGE);
+      }
+      continue;
+    }
+
     const item = resultsByInvestorId[target.investor.id];
     if (!item) continue;
 
