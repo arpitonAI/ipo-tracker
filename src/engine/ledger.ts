@@ -1,8 +1,10 @@
 // Pure TypeScript Append-Only Capital Ledger, Allotment History & Timeline Auto-Settlement Engine
 // Phase 3 Remediated — resolves all ChatGPT & Gemini Pro P0/P1 findings.
 
+import { computePanHash, isValidPan, maskPan, normalizePan } from "./hash";
 import {
   AllotmentCheckRecord,
+  IpoRegistrarOverride,
   AllotmentProvenance,
   AllotmentStatus,
   ApplicationCategory,
@@ -45,6 +47,7 @@ export class CapitalLedgerEngine {
   public ipos: Map<string, IpoRecord> = new Map();
   public investors: Map<string, InvestorAccount> = new Map();
   public applications: Map<string, ApplicationRecord> = new Map();
+  public panVault: Map<string, string> = new Map();
   public capitalEvents: CapitalEvent[] = [];
   public applicationEvents: ApplicationEvent[] = [];
   public allotmentChecks: AllotmentCheckRecord[] = [];
@@ -76,6 +79,45 @@ export class CapitalLedgerEngine {
 
   public addInvestor(investor: InvestorAccount): void {
     this.investors.set(investor.id, structuredClone(investor));
+  }
+
+  /** Atomically stores a validated full PAN in panVault and syncs investor.maskedPan + investor.panHash. */
+  public setInvestorPan(investorId: string, rawPan: string): void {
+    const investor = this.investors.get(investorId);
+    if (!investor) throw new Error(`Unknown investor: ${investorId}`);
+    const pan = normalizePan(rawPan);
+    if (!isValidPan(pan)) {
+      throw new Error("PAN must be 5 uppercase letters, 4 digits, and 1 uppercase letter.");
+    }
+    investor.maskedPan = maskPan(pan);
+    investor.panHash = computePanHash(pan);
+    this.panVault.set(investorId, pan);
+  }
+
+  public removeInvestorPan(investorId: string): void {
+    this.panVault.delete(investorId);
+  }
+
+  public clearPanVault(): void {
+    this.panVault.clear();
+  }
+
+  public getSavedPanCount(): number {
+    return this.panVault.size;
+  }
+
+  public hasSavedPans(): boolean {
+    return this.panVault.size > 0;
+  }
+
+  public setIpoRegistrarOverride(ipoId: string, override: IpoRegistrarOverride | undefined): void {
+    const ipo = this.ipos.get(ipoId);
+    if (!ipo) throw new Error(`Unknown IPO: ${ipoId}`);
+    if (override) {
+      ipo.registrarOverride = structuredClone(override);
+    } else {
+      delete ipo.registrarOverride;
+    }
   }
 
   private getInactiveApplicationIds(): Set<string> {
@@ -754,18 +796,30 @@ export class CapitalLedgerEngine {
       },
     });
 
-    // 4. Protect manual_confirmed outcome from non-manual overwrites unless explicitly forced
+    // 4. Protect manual_confirmed outcomes from non-manual overwrites, AND protect any existing
+    // authoritative outcome (registrar_verified or manual_confirmed: allotted/partial/not_allotted)
+    // from being overwritten by a later worker_error (error_unavailable / verification_required).
     const manualProtected =
       app.allotmentProvenance === "manual_confirmed" &&
       params.provenance !== "manual_confirmed" &&
       !params.forceOverrideManual;
+    const existingIsAuthoritative =
+      app.allotmentStatus === "allotted" ||
+      app.allotmentStatus === "partial" ||
+      app.allotmentStatus === "not_allotted";
+    const authoritativeProtected =
+      existingIsAuthoritative &&
+      (app.allotmentProvenance === "registrar_verified" || app.allotmentProvenance === "manual_confirmed") &&
+      params.provenance === "worker_error";
 
     app.latestCheckStatus = params.status;
     app.latestCheckErrorClass = params.errorClass;
 
-    if (manualProtected) {
+    if (manualProtected || authoritativeProtected) {
       app.hasUnresolvedLatestCheck =
-        params.status !== app.allotmentStatus || params.allottedShares !== app.allottedShares;
+        authoritativeProtected ||
+        params.status !== app.allotmentStatus ||
+        params.allottedShares !== app.allottedShares;
       return check;
     }
 
@@ -1054,6 +1108,9 @@ export class CapitalLedgerEngine {
       allotmentChecks: this.allotmentChecks,
       timelineHistory: this.timelineHistory,
       allotmentIdempotency: [...this.allotmentIdempotencyIndex.entries()],
+      ...(this.panVault.size > 0
+        ? { panVault: { v: 1 as const, pans: Object.fromEntries(this.panVault.entries()) } }
+        : {}),
       eventSeq: this.eventSeq,
     });
   }
@@ -1074,6 +1131,7 @@ export class CapitalLedgerEngine {
     this.timelineHistory = clean.timelineHistory;
     this.idempotencyIndex = new Map(clean.capitalEvents.map((e) => [e.idempotencyKey, e]));
     this.allotmentIdempotencyIndex = new Map(clean.allotmentIdempotency);
+    this.panVault = new Map(clean.panVault ? Object.entries(clean.panVault.pans) : []);
     this.eventSeq = clean.eventSeq;
   }
 
@@ -1199,9 +1257,10 @@ export class CapitalLedgerEngine {
 
     // Authoritative outcome derived SOLELY from current effective status (never sticky historical events!)
     const hasAuthoritativeOutcome =
-      app.allotmentStatus === "allotted" ||
-      app.allotmentStatus === "partial" ||
-      app.allotmentStatus === "not_allotted" ||
+      ((app.allotmentStatus === "allotted" ||
+        app.allotmentStatus === "partial" ||
+        app.allotmentStatus === "not_allotted") &&
+        !(app.hasUnresolvedLatestCheck && app.allotmentProvenance !== "manual_confirmed")) ||
       hasCancelledPostBlock ||
       hasIpoWithdrawn;
 
@@ -1272,6 +1331,7 @@ export class CapitalLedgerEngine {
       pastUnlockWindow &&
       timelineVerified &&
       hasAuthoritativeOutcome &&
+      !(app.hasUnresolvedLatestCheck && app.allotmentProvenance !== "manual_confirmed") &&
       !expectedExceedsBlocked &&
       !hasDebitMismatch &&
       !hasReleaseMismatch &&

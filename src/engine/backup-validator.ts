@@ -17,6 +17,7 @@ import {
   getMaxEnabledQuotaDiscountPaisa,
 } from "./ledger-rules";
 import { validateIsoWithTimezone } from "./rules";
+import { panMatchesInvestor, PAN_REGEX } from "./hash";
 
 export const SNAPSHOT_SCHEMA = "ipo-tracker-prototype-state-v1";
 
@@ -249,6 +250,16 @@ export function validateBackupSnapshot(raw: unknown): ValidatedBackupSnapshot {
       }
     }
     if (!isObj(ipo.duplicatePolicy)) fail(`${w}: "duplicatePolicy" must be an object.`);
+    if (ipo.registrarOverride !== undefined) {
+      if (!isObj(ipo.registrarOverride)) fail(`${w}: "registrarOverride" must be an object.`);
+      const ro = ipo.registrarOverride as Obj;
+      const rw = `${w} registrarOverride`;
+      oneOf(ro, "registrar", ["mufg", "kfintech", "bigshare"], rw);
+      reqString(ro, "companyId", rw);
+      reqString(ro, "companyName", rw);
+      reqString(ro, "ipoIdentity", rw);
+      oneOf(ro, "source", ["auto", "manual"], rw);
+    }
   }
 
   // ---- Applications ----
@@ -518,6 +529,29 @@ export function validateBackupSnapshot(raw: unknown): ValidatedBackupSnapshot {
       if (rebuilt.has(k)) fail(`legacy allotment key "${k}" collides with an existing key.`);
       rebuilt.set(k, { checkId: id, fingerprint: "" });
       keyByCheck.set(id, k);
+    }
+  }
+
+  // ---- Optional encrypted panVault validation (synchronous, never checks frozen historical snapshots) ----
+  if (raw.panVault !== undefined) {
+    if (!isObj(raw.panVault)) fail("panVault must be an object.");
+    const pv = raw.panVault as Obj;
+    if (pv.v !== 1) fail(`panVault.v must be 1 (got ${String(pv.v)}).`);
+    if (!isObj(pv.pans)) fail("panVault.pans must be an object mapping investorId -> PAN.");
+    const pansObj = pv.pans as Obj;
+    for (const [investorId, rawPan] of Object.entries(pansObj)) {
+      const inv = investors.get(investorId);
+      if (!inv) fail(`panVault references unknown investor "${investorId}".`);
+      if (typeof rawPan !== "string" || !PAN_REGEX.test(rawPan)) {
+        fail(`panVault entry for investor "${investorId}" is not a valid 10-character uppercase PAN.`);
+      }
+      const check = panMatchesInvestor(rawPan, {
+        maskedPan: String(inv.maskedPan ?? ""),
+        panHash: String(inv.panHash ?? ""),
+      });
+      if (!check.ok) {
+        fail(`panVault entry for investor "${investorId}" is inconsistent with investor record: ${check.reason}`);
+      }
     }
   }
 

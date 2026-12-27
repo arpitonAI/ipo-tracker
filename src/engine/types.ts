@@ -232,7 +232,23 @@ export interface IpoRecord {
     policyholder: QuotaConfig;
   };
   duplicatePolicy: DuplicatePolicy;
+  registrarOverride?: IpoRegistrarOverride;
   issueWithdrawn?: boolean;
+}
+
+export type SupportedRegistrar = "mufg" | "kfintech" | "bigshare";
+
+export interface IpoRegistrarOverride {
+  registrar: SupportedRegistrar;
+  companyId: string;
+  companyName: string;
+  ipoIdentity: string;
+  source: "auto" | "manual";
+}
+
+export interface PanVault {
+  v: 1;
+  pans: Record<string, string>;
 }
 
 export interface ImmutableApplicationSnapshot {
@@ -457,5 +473,6 @@ export interface EngineStateSnapshot {
   allotmentChecks: AllotmentCheckRecord[];
   timelineHistory: TimelineHistoryEntry[];
   allotmentIdempotency?: Array<[string, { checkId: string; fingerprint: string }]>;
+  panVault?: PanVault;
   eventSeq: number;
 }

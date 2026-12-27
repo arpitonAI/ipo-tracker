@@ -206,7 +206,42 @@ export function isLocalDeviceKeyPayload(encryptedPayload: string): boolean {
   }
 }
 
-/** Persists the current engine snapshot to the local encrypted cache as dirty. */
+export function hasSavedPansInSnapshot(snapshot: EngineStateSnapshot): boolean {
+  return Boolean(snapshot.panVault && Object.keys(snapshot.panVault.pans).length > 0);
+}
+
+/** Returns a clone of the snapshot with panVault stripped. Used defensively on every device-key path. */
+export function stripPanVaultFromSnapshot(snapshot: EngineStateSnapshot): EngineStateSnapshot {
+  const copy = structuredClone(snapshot);
+  delete copy.panVault;
+  return copy;
+}
+
+export function isCachePassphraseProtected(storage?: Pick<Storage, "getItem">): boolean {
+  const existing = loadLocalEncryptedCache(storage);
+  return Boolean(existing && !isLocalDeviceKeyPayload(existing.encryptedPayload));
+}
+
+/**
+ * Gemini Guardrail #1 + ChatGPT Q1:
+ * Whenever saved PANs exist OR the local cache is passphrase-protected, auto-lock and sign-out
+ * must clear in-memory engine state + panVault + passphrase and engage the blocking .vault-gate.
+ */
+export function shouldRequirePassphraseOnLockOrSignOut(params: {
+  hasSavedPans: boolean;
+  storage?: Pick<Storage, "getItem">;
+}): boolean {
+  return params.hasSavedPans || isCachePassphraseProtected(params.storage);
+}
+
+/**
+ * Persists the current engine snapshot to the local encrypted cache as dirty.
+ * Enforces the No-Downgrade Rule (Gemini Guardrail #1 + ChatGPT Q1):
+ * - Full PANs (panVault) are NEVER written to device-key storage.
+ * - Once panVault is non-empty OR the existing local cache is passphrase-protected, device-key
+ *   fallback is strictly forbidden (throws instead of silently downgrading or wiping PANs).
+ * - On any permitted device-key write, panVault is defensively stripped before encryption.
+ */
 export async function persistLocalMutation(params: {
   snapshot: EngineStateSnapshot;
   passphrase: string;
@@ -214,10 +249,21 @@ export async function persistLocalMutation(params: {
   baseRevision: number;
   deviceId: string;
   nowIso: string;
+  forbidDeviceKeyFallback?: boolean;
   storage?: Pick<Storage, "getItem" | "setItem">;
 }): Promise<boolean> {
   const previous = loadLocalEncryptedCache(params.storage);
-  let enc = await encryptSnapshotForLocalCache(params.snapshot, params.passphrase, params.nowIso);
+  const previousWasPassphraseProtected = Boolean(previous && !isLocalDeviceKeyPayload(previous.encryptedPayload));
+  const snapshotHasPans = hasSavedPansInSnapshot(params.snapshot);
+
+  if (params.deviceKey && (snapshotHasPans || previousWasPassphraseProtected || params.forbidDeviceKeyFallback)) {
+    throw new Error(
+      "Vault passphrase required: saved PANs and passphrase-protected vaults cannot fall back to device-key storage."
+    );
+  }
+
+  const snapshotToEncrypt = params.deviceKey ? stripPanVaultFromSnapshot(params.snapshot) : params.snapshot;
+  let enc = await encryptSnapshotForLocalCache(snapshotToEncrypt, params.passphrase, params.nowIso);
   if (params.deviceKey) {
     const marked = markLocalDeviceKeyPayload(enc.encryptedPayload);
     enc = { encryptedPayload: marked, checksumSha256: await sha256Hex(marked) };
