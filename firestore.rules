@@ -1,10 +1,82 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Each user can read/write only their own data: users/{uid} and everything below it.
-    match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+    // Default deny everything outside explicit owner-scoped rules below.
+    match /{document=**} {
+      allow read, write: if false;
     }
-    // Everything else is denied by default.
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isValidVaultEnvelope(data) {
+      return data.keys().hasOnly([
+        'schemaVersion',
+        'revision',
+        'deviceId',
+        'updatedAt',
+        'encryptedPayload',
+        'checksumSha256',
+        'summary'
+      ])
+      && data.schemaVersion == 2
+      && data.revision is int
+      && data.revision >= 1
+      && data.deviceId is string
+      && data.deviceId.size() >= 1
+      && data.deviceId.size() <= 128
+      && data.updatedAt is string
+      && data.updatedAt.size() >= 20
+      && data.updatedAt.size() <= 40
+      && data.encryptedPayload is string
+      && data.encryptedPayload.size() >= 64
+      && data.encryptedPayload.size() <= 900000
+      && data.checksumSha256 is string
+      && data.checksumSha256.size() == 64
+      && data.checksumSha256.matches('^[0-9a-f]{64}$')
+      && data.summary is map
+      && data.summary.keys().hasOnly(['ipoCount', 'investorCount', 'applicationCount', 'eventCount'])
+      && data.summary.ipoCount is int && data.summary.ipoCount >= 0
+      && data.summary.investorCount is int && data.summary.investorCount >= 0
+      && data.summary.applicationCount is int && data.summary.applicationCount >= 0
+      && data.summary.eventCount is int && data.summary.eventCount >= 0
+      // Explicitly forbid plaintext sensitive fields on the vault document.
+      && !('pan' in data)
+      && !('panFull' in data)
+      && !('demat' in data)
+      && !('accounts' in data)
+      && !('investors' in data)
+      && !('applications' in data);
+    }
+
+    // Phase 5 End-to-End Encrypted Multi-Device Vault:
+    // Strictly scoped to the single v2_state document, with monotonic CAS revision enforcement
+    // and vault deletion explicitly disabled (resets occur only via monotonic revision increment).
+    match /users/{userId}/vault/v2_state {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidVaultEnvelope(request.resource.data)
+        && request.resource.data.revision == 1;
+      allow update: if isOwner(userId)
+        && isValidVaultEnvelope(request.resource.data)
+        && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if false;
+    }
+
+    // Legacy v1 root user document (holds the v1 sync-passcode vault metadata used by
+    // readV1CloudDatabase()). Owner-only read; writes stay disabled under v2 rules.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
+    // Legacy v1 subcollections: owner-only read preserved for non-destructive v1 -> v2 migration.
+    // Writes remain disabled on legacy collections once v2 rules are deployed.
+    match /users/{userId}/{legacyCol}/{docId} {
+      allow read: if isOwner(userId)
+        && legacyCol in ['accounts', 'ipos', 'applications', 'prefs', 'meta'];
+      allow write: if false;
+    }
   }
 }

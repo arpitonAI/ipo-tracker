@@ -1,8 +1,15 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>IPO Tracker</title><meta name="theme-color" content="#0f766e"><link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes">
-<link rel="stylesheet" href="styles.css?v=23"></head><body>
-<header><h1 id="title">Dashboard</h1><span id="sync" onclick="go('data')"></span></header><main id="view"></main>
-<nav id="tabs"><button data-t="dash">🏠<span>Home</span></button><button data-t="ipos">📈<span>IPOs</span></button><button data-t="who">👥<span>Who</span></button><button data-t="apps">📝<span>Apps</span></button><button data-t="more">☰<span>More</span></button></nav>
-<dialog id="dlg"><form id="frm" method="dialog"></form></dialog>
-<script src="firebase-config.js?v=23"></script><script src="results.js?v=23"></script><script src="checker.js?v=23"></script><script src="cloud-core.js?v=23"></script><script src="capital.js?v=23"></script><script src="app.js?v=23"></script></body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0F172A" />
+    <link rel="manifest" href="/ipo-tracker/manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/ipo-tracker/icon-192.png" />
+    <title>IPO Tracker</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
