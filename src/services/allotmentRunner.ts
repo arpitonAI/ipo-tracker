@@ -2,9 +2,9 @@
 // preview builder, and explicit idempotent ledger applier.
 // Strictly read-only during checking; only applyAllotmentPreviewToEngine() mutates the ledger.
 
-import { normalizePan } from "../engine/hash";
+import { isValidPan, normalizePan } from "../engine/hash";
 import type { CapitalLedgerEngine } from "../engine/ledger";
-import type { ApplicationRecord, InvestorAccount, SupportedRegistrar } from "../engine/types";
+import { formatINR, type ApplicationRecord, type InvestorAccount, type IpoRecord, type SupportedRegistrar } from "../engine/types";
 import {
   callAllotmentWorker,
   mapWorkerAllotmentResult,
@@ -73,6 +73,8 @@ export interface AllotmentPreviewRow {
   applicationId?: string;
   category?: ApplicationRecord["category"];
   sharesApplied: number;
+  /** Per-share quota discount in integer paisa (Employee / Shareholder / Policyholder; 0 for Retail/HNI). */
+  discountPerSharePaisa?: number;
   isDraft: boolean;
   hasApplication: boolean;
   workerStatus: WorkerCheckItem["status"];
@@ -449,6 +451,7 @@ export function buildAllotmentPreviewRows(
       applicationId: app.id,
       category: app.category,
       sharesApplied: app.snapshot.sharesApplied,
+      discountPerSharePaisa: normalizeDiscountPaisa(app.snapshot.discountPerSharePaisa),
       isDraft: !app.submitted,
       hasApplication: true,
       workerStatus: item.status,
@@ -478,6 +481,7 @@ export function buildAllotmentPreviewRows(
       applicationId: app.id,
       category: app.category,
       sharesApplied: app.snapshot.sharesApplied,
+      discountPerSharePaisa: normalizeDiscountPaisa(app.snapshot.discountPerSharePaisa),
       isDraft: !app.submitted,
       hasApplication: true,
       workerStatus: recStatus,
@@ -561,6 +565,7 @@ export function buildAllotmentPreviewRows(
           investorFullName: target.investor.fullName,
           maskedPan: target.investor.maskedPan,
           sharesApplied: item.appliedShares,
+          discountPerSharePaisa: 0,
           isDraft: false,
           hasApplication: false,
           workerStatus: item.status,
@@ -596,6 +601,7 @@ export function buildAllotmentPreviewRows(
         investorFullName: target.investor.fullName,
         maskedPan: target.investor.maskedPan,
         sharesApplied: item.appliedShares,
+        discountPerSharePaisa: 0,
         isDraft: false,
         hasApplication: false,
         workerStatus: item.status,
@@ -621,6 +627,7 @@ export function buildAllotmentPreviewRows(
           applicationId: app.id,
           category: app.category,
           sharesApplied: app.snapshot.sharesApplied,
+          discountPerSharePaisa: normalizeDiscountPaisa(app.snapshot.discountPerSharePaisa),
           isDraft: !app.submitted,
           hasApplication: true,
           workerStatus: item.status,
@@ -826,9 +833,62 @@ export function applyAllotmentPreviewToEngine(params: {
   return { appliedCount, skippedCount, errors };
 }
 
-/** Guard preventing preview apply while a batch check is still actively running. */
-export function canApplyAllotmentPreview(params: { running: boolean; selectedCount: number }): boolean {
-  return !params.running && params.selectedCount > 0;
+function normalizeDiscountPaisa(discountPerSharePaisa: number | undefined): number {
+  if (typeof discountPerSharePaisa !== "number" || !Number.isSafeInteger(discountPerSharePaisa) || discountPerSharePaisa <= 0) {
+    return 0;
+  }
+  return discountPerSharePaisa;
+}
+
+/**
+ * Computes net per-share issue price in integer paisa after subtracting any valid
+ * Employee / Shareholder / Policyholder discount (clamped to >= 0; invalid/negative
+ * discounts normalize to 0 so price is never overstated).
+ */
+export function computeAllotmentNetPricePaisa(
+  pricePerSharePaisa: number,
+  discountPerSharePaisa = 0
+): number {
+  if (!Number.isSafeInteger(pricePerSharePaisa) || pricePerSharePaisa <= 0) {
+    return 0;
+  }
+  const safeDiscount = normalizeDiscountPaisa(discountPerSharePaisa);
+  return Math.max(0, pricePerSharePaisa - safeDiscount);
+}
+
+/** Computes total allotted value in integer paisa using exact integer arithmetic. */
+export function computeAllotmentValuePaisa(
+  shares: number,
+  pricePerSharePaisa: number,
+  discountPerSharePaisa = 0
+): number {
+  if (!Number.isSafeInteger(shares) || shares <= 0) {
+    return 0;
+  }
+  const netPricePaisa = computeAllotmentNetPricePaisa(pricePerSharePaisa, discountPerSharePaisa);
+  return shares * netPricePaisa;
+}
+
+/** Guard preventing preview apply while a batch check is running, empty, or stale. */
+export function canApplyAllotmentPreview(params: {
+  running: boolean;
+  selectedCount: number;
+  stale?: boolean;
+}): boolean {
+  return !params.running && !params.stale && params.selectedCount > 0;
+}
+
+/**
+ * Visibility rule for the 1-tap "Check remaining N PANs" CTA:
+ * shown whenever a check has produced rows, no run is active, and unchecked saved PANs remain
+ * (independent of whether the user is currently viewing Applied or All PANs).
+ */
+export function shouldShowCheckRemainingPans(params: {
+  previewRowsCount: number;
+  running: boolean;
+  remainingUncheckedCount: number;
+}): boolean {
+  return params.previewRowsCount > 0 && !params.running && params.remainingUncheckedCount > 0;
 }
 
 /**
@@ -851,20 +911,19 @@ export function getManualPickShareOptions(row: AllotmentPreviewRow): number[] {
   return out;
 }
 
-/** Formats allotted share rupee value cleanly (e.g. ₹14,553). */
-export function formatAllotmentRupees(shares: number, pricePerSharePaisa: number): string {
-  if (!Number.isFinite(shares) || shares <= 0 || !Number.isFinite(pricePerSharePaisa) || pricePerSharePaisa <= 0) {
-    return "";
-  }
-  const rupees = (shares * pricePerSharePaisa) / 100;
-  const isWhole = Math.abs(rupees - Math.round(rupees)) < 1e-6;
-  return (
-    "₹" +
-    rupees.toLocaleString("en-IN", {
-      minimumFractionDigits: isWhole ? 0 : 2,
-      maximumFractionDigits: isWhole ? 0 : 2,
-    })
-  );
+/**
+ * Formats allotted share rupee value using exact integer-paisa formatINR()
+ * (e.g. ₹14,553 for retail, ₹13,878 for discounted Employee bid, ₹0 if discount === issue price).
+ */
+export function formatAllotmentRupees(
+  shares: number,
+  pricePerSharePaisa: number,
+  discountPerSharePaisa = 0
+): string {
+  if (!Number.isSafeInteger(shares) || shares <= 0) return "";
+  if (!Number.isSafeInteger(pricePerSharePaisa) || pricePerSharePaisa <= 0) return "";
+  const valuePaisa = computeAllotmentValuePaisa(shares, pricePerSharePaisa, discountPerSharePaisa);
+  return formatINR(valuePaisa);
 }
 
 export interface AllotmentSummaryCounts {
@@ -901,8 +960,24 @@ export function summarizeAllotmentRows(rows: AllotmentPreviewRow[]): AllotmentSu
 }
 
 /**
+ * Defense-in-depth PAN sanitizer that strips full PANs, masked PANs (**** / XXXX / •••• / ####),
+ * lowercase PANs, and hyphenated/spaced PAN-like tokens while leaving normal words intact.
+ */
+export function stripAllPanLikePatterns(text: string): string {
+  return redactPanFromText(text)
+    // Standard or hyphen/space-separated 10-char PAN (case-insensitive)
+    .replace(/\b[A-Za-z]{5}[\s-]?\d{4}[\s-]?[A-Za-z]\b/g, "[REDACTED]")
+    // Masked PANs with 4 digits (e.g. XXXXX0003X, *****1234F, AB***1234F)
+    .replace(/(?<![A-Za-z0-9])[A-Za-z*#•]{5}[\s-]?\d{4}[\s-]?[A-Za-z*#•](?![A-Za-z0-9])/g, "[REDACTED]")
+    // Masked PANs with masked middle digits (e.g. AAAAP****A, ABCDE####F, ABCDE••••F, AAAA*****A)
+    .replace(/(?<![A-Za-z0-9])[A-Za-z*#•]{4,5}[*#•]{4,5}[A-Za-z0-9*#•](?![A-Za-z0-9])/g, "[REDACTED]")
+    // Explicit 4+ consecutive mask characters (****, ••••, ####)
+    .replace(/[*#•]{4,}/g, "[REDACTED]");
+}
+
+/**
  * Formats a clean, WhatsApp/family-ready allotment summary with ZERO PAN strings
- * (neither full PANs nor masked PAN tails).
+ * (neither full PANs nor masked/unusual/malformed PAN patterns) and exact net discounted ₹ values.
  */
 export function formatPanFreeAllotmentSummary(params: {
   ipoName: string;
@@ -929,7 +1004,11 @@ export function formatPanFreeAllotmentSummary(params: {
     lines.push("");
     lines.push("Allotted:");
     for (const r of allottedRows) {
-      const val = formatAllotmentRupees(r.allottedShares, params.pricePerSharePaisa);
+      const val = formatAllotmentRupees(
+        r.allottedShares,
+        params.pricePerSharePaisa,
+        r.discountPerSharePaisa ?? 0
+      );
       const detail =
         r.allottedShares > 0
           ? val
@@ -949,7 +1028,76 @@ export function formatPanFreeAllotmentSummary(params: {
     }
   }
 
-  // Strip any accidental PAN or masked-PAN patterns as defense-in-depth
-  const joined = redactPanFromText(lines.join("\n")).replace(/[A-Z*X]{5}\d{4}[A-Z*X]/gi, "[REDACTED]");
-  return joined;
+  const errorRows = params.rows.filter((r) => r.group === "error");
+  if (errorRows.length > 0) {
+    lines.push("");
+    lines.push("Failed (retry):");
+    for (const r of errorRows) {
+      lines.push(`• ${r.investorFullName}`);
+    }
+  }
+
+  return stripAllPanLikePatterns(lines.join("\n"));
+}
+
+/**
+ * Deterministic fingerprint binding a cached per-IPO allotment result to the exact IPO pricing,
+ * quota discounts, saved-PAN investor population, and IPO application bid structure.
+ * Any change to investors, saved PANs, applications, discounts, or IPO pricing produces a new
+ * fingerprint so stale cached rows are automatically invalidated and never silently applied.
+ */
+export function computeAllotmentCacheFingerprint(params: {
+  ipo: Pick<IpoRecord, "id" | "name" | "registrar" | "upperBandPaisa" | "finalIssuePricePaisa" | "lotSize" | "quotas">;
+  investors: ReadonlyArray<Pick<InvestorAccount, "id" | "fullName" | "maskedPan" | "panHash">>;
+  applications: ReadonlyArray<ApplicationRecord>;
+  panVault: ReadonlyMap<string, string>;
+}): string {
+  const { ipo, investors, applications, panVault } = params;
+  const price = ipo.finalIssuePricePaisa ?? ipo.upperBandPaisa;
+  const quotasPart = [
+    `e:${ipo.quotas.employee.enabled ? ipo.quotas.employee.discountPerSharePaisa : -1}`,
+    `s:${ipo.quotas.shareholder.enabled ? ipo.quotas.shareholder.discountPerSharePaisa : -1}`,
+    `p:${ipo.quotas.policyholder.enabled ? ipo.quotas.policyholder.discountPerSharePaisa : -1}`,
+  ].join(",");
+
+  const invPart = [...investors]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((inv) => {
+      const pan = panVault.get(inv.id);
+      const hasPan = Boolean(pan && isValidPan(pan));
+      return `${inv.id}|${inv.fullName}|${inv.maskedPan}|${inv.panHash}|${hasPan ? 1 : 0}`;
+    })
+    .join(";");
+
+  const appPart = applications
+    .filter((a) => a.ipoId === ipo.id)
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(
+      (a) =>
+        `${a.id}|${a.investorId}|${a.category}|${a.snapshot.sharesApplied}|${a.snapshot.discountPerSharePaisa}|${a.snapshot.netBidPricePerSharePaisa}`
+    )
+    .join(";");
+
+  return `v1:${ipo.id}:${price}:${ipo.lotSize}:${quotasPart}#I[${invPart}]#A[${appPart}]`;
+}
+
+export const STALE_CACHE_MINUTES = 15;
+
+/** Formats relative freshness of a cached allotment check and flags checks >= 15m old as stale. */
+export function formatCheckedAgeLabel(
+  checkedAt: string,
+  nowMs: number = Date.now()
+): { label: string; isOld: boolean } {
+  if (!checkedAt) return { label: "", isOld: false };
+  const ts = new Date(checkedAt).getTime();
+  if (Number.isNaN(ts)) return { label: "", isOld: false };
+  const diffMin = Math.max(0, Math.floor((nowMs - ts) / 60_000));
+  if (diffMin < 1) return { label: "Checked just now", isOld: false };
+  if (diffMin < 60) {
+    return { label: `Checked ${diffMin}m ago`, isOld: diffMin >= STALE_CACHE_MINUTES };
+  }
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return { label: `Checked ${diffHr}h ago`, isOld: true };
+  const diffDay = Math.floor(diffHr / 24);
+  return { label: `Checked ${diffDay}d ago`, isOld: true };
 }

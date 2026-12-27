@@ -32,11 +32,14 @@ import {
 import {
   buildAllotmentPreviewRows,
   canApplyAllotmentPreview,
+  computeAllotmentCacheFingerprint,
   formatAllotmentRupees,
+  formatCheckedAgeLabel,
   formatPanFreeAllotmentSummary,
   getManualPickShareOptions,
   resolveManualMultiBidPick,
   runAllotmentCheckBatch,
+  shouldShowCheckRemainingPans,
   summarizeAllotmentRows,
   type AllotmentPreviewRow,
   type CheckerInvestorTarget,
@@ -67,6 +70,21 @@ function formatShortCheckedTime(iso: string): string {
   return dt.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true });
 }
 
+const CATEGORY_LABEL: Record<ApplicationRecord["category"], string> = {
+  retail: "RETAIL",
+  snii: "sHNI",
+  bnii: "bHNI",
+  employee: "EMPLOYEE",
+  shareholder: "SHAREHOLDER",
+  policyholder: "POLICYHOLDER",
+  sme_individual: "SME",
+};
+
+function formatCategoryBadge(category?: ApplicationRecord["category"]): string {
+  if (!category) return "";
+  return CATEGORY_LABEL[category] ?? category.toUpperCase();
+}
+
 export interface CachedIpoAllotmentResult {
   ipoId: string;
   registrar: SupportedRegistrar | "";
@@ -76,6 +94,7 @@ export interface CachedIpoAllotmentResult {
   runId: string;
   checkedAt: string;
   scope: CheckerScope;
+  fingerprint: string;
 }
 
 export interface AllotmentCheckerSheetProps {
@@ -132,14 +151,22 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
 }) => {
   const validOverride = isRegistrarOverrideValid(ipo) ? ipo.registrarOverride : undefined;
   const detectedReg = detectWorkerRegistrar(ipo.registrar);
-  const hasInitialCache = Boolean(cachedResult && cachedResult.previewRows.length > 0);
+  const currentFingerprint = useMemo(
+    () => computeAllotmentCacheFingerprint({ ipo, investors, applications, panVault }),
+    [ipo, investors, applications, panVault]
+  );
+  const validInitialCache =
+    cachedResult && cachedResult.previewRows.length > 0 && cachedResult.fingerprint === currentFingerprint
+      ? cachedResult
+      : null;
+  const hasInitialCache = Boolean(validInitialCache);
 
-  const [scope, setScope] = useState<CheckerScope>(cachedResult?.scope ?? "all");
+  const [scope, setScope] = useState<CheckerScope>(validInitialCache?.scope ?? "all");
   const [registrar, setRegistrar] = useState<SupportedRegistrar | "">(
-    cachedResult?.registrar || validOverride?.registrar || detectedReg || ""
+    validInitialCache?.registrar || validOverride?.registrar || detectedReg || ""
   );
   const [selectedCompany, setSelectedCompany] = useState<WorkerCompany | null>(
-    cachedResult?.selectedCompany ??
+    validInitialCache?.selectedCompany ??
       (validOverride ? { id: validOverride.companyId, name: validOverride.companyName } : null)
   );
   const [availableCompanies, setAvailableCompanies] = useState<WorkerCompany[]>([]);
@@ -151,17 +178,21 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
   const [retrying, setRetrying] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number }>({ done: 0, total: 0 });
   const [resultsByInvestorId, setResultsByInvestorId] = useState<Record<string, WorkerCheckItem>>(
-    () => cachedResult?.resultsByInvestorId ?? {}
+    () => validInitialCache?.resultsByInvestorId ?? {}
   );
   const [previewRows, setPreviewRows] = useState<AllotmentPreviewRow[]>(
-    () => cachedResult?.previewRows ?? []
+    () => validInitialCache?.previewRows ?? []
   );
-  const [runId, setRunId] = useState<string>(() => cachedResult?.runId ?? "");
-  const [checkedAt, setCheckedAt] = useState<string>(() => cachedResult?.checkedAt ?? "");
+  const [runId, setRunId] = useState<string>(() => validInitialCache?.runId ?? "");
+  const [checkedAt, setCheckedAt] = useState<string>(() => validInitialCache?.checkedAt ?? "");
+  const [resultFingerprint, setResultFingerprint] = useState<string>(
+    () => validInitialCache?.fingerprint ?? ""
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [noticeMsg, setNoticeMsg] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [didNotApplyExpanded, setDidNotApplyExpanded] = useState(false);
-  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
   // Single-step onboarding states
   const [newPassphrase, setNewPassphrase] = useState("");
@@ -181,6 +212,13 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
   useEffect(() => {
     setRememberOnDevice(defaultRememberOnDevice);
   }, [defaultRememberOnDevice]);
+
+  useEffect(() => {
+    if (!checkedAt) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, [checkedAt]);
 
   const pricePerSharePaisa = ipo.finalIssuePricePaisa ?? ipo.upperBandPaisa;
 
@@ -244,6 +282,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     runId: string;
     checkedAt: string;
     scope?: CheckerScope;
+    fingerprint?: string;
   }) => {
     onCacheResult?.({
       ipoId: ipo.id,
@@ -254,6 +293,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       runId: next.runId,
       checkedAt: next.checkedAt,
       scope: next.scope ?? scope,
+      fingerprint: next.fingerprint ?? currentFingerprint,
     });
   };
 
@@ -429,6 +469,8 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     setResultsByInvestorId(finalMerged);
     setPreviewRows(finalRows);
     setCheckedAt(batchRes.checkedAt);
+    setResultFingerprint(currentFingerprint);
+    setNowMs(Date.now());
     setRunning(false);
     setRetrying(false);
 
@@ -557,33 +599,46 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     );
   };
 
+  const rowsPerInvestor = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of previewRows) {
+      map.set(r.investorId, (map.get(r.investorId) ?? 0) + 1);
+    }
+    return map;
+  }, [previewRows]);
+
+  const isDataStale = Boolean(
+    previewRows.length > 0 && resultFingerprint && resultFingerprint !== currentFingerprint
+  );
+
   const handleManualPick = (rowKey: string, allottedShares: number) => {
-    setPreviewRows((prev) => {
-      const next = prev.map((r) => (r.rowKey === rowKey ? resolveManualMultiBidPick(r, allottedShares) : r));
-      publishCache({
-        resultsByInvestorId,
-        previewRows: next,
-        runId,
-        checkedAt,
-      });
-      const nextUnresolved = next.find((r) => getManualPickShareOptions(r).length > 0);
-      if (nextUnresolved && typeof requestAnimationFrame !== "undefined") {
-        requestAnimationFrame(() => {
-          const el = sheetBodyRef.current?.querySelector<HTMLButtonElement>(
-            `[data-manual-pick-row="${nextUnresolved.rowKey}"] button`
-          );
-          if (el) {
-            el.scrollIntoView({ behavior: "smooth", block: "nearest" });
-            el.focus();
-          }
-        });
-      }
-      return next;
+    const nextRows = previewRows.map((r) =>
+      r.rowKey === rowKey ? resolveManualMultiBidPick(r, allottedShares) : r
+    );
+    setPreviewRows(nextRows);
+    publishCache({
+      resultsByInvestorId,
+      previewRows: nextRows,
+      runId,
+      checkedAt,
+      fingerprint: resultFingerprint || currentFingerprint,
     });
+    const nextUnresolved = nextRows.find((r) => getManualPickShareOptions(r).length > 0);
+    if (nextUnresolved && typeof requestAnimationFrame !== "undefined") {
+      requestAnimationFrame(() => {
+        const el = sheetBodyRef.current?.querySelector<HTMLButtonElement>(
+          `[data-manual-pick-row="${nextUnresolved.rowKey}"] button`
+        );
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          el.focus();
+        }
+      });
+    }
   };
 
   const handleApply = () => {
-    if (!canApplyAllotmentPreview({ running, selectedCount })) return;
+    if (!canApplyAllotmentPreview({ running, selectedCount, stale: isDataStale })) return;
     const regLabel = registrar ? REGISTRAR_SHORT[registrar] : "Registrar";
     const res = onApplyPreview({
       rows: previewRows,
@@ -595,19 +650,18 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       setErrorMsg(`Saved ${res.appliedCount}, ${res.errors.length} error(s): ${res.errors[0]}`);
     } else {
       setNoticeMsg(`Saved ${res.appliedCount} ${res.appliedCount === 1 ? "update" : "updates"} to Applications.`);
-      setPreviewRows((prev) => {
-        const next = prev.map((r) =>
-          r.selected && r.applicationId && !r.needsManualPick
-            ? { ...r, selected: false, selectable: false, protectedReason: "Saved ✓" }
-            : r
-        );
-        publishCache({
-          resultsByInvestorId,
-          previewRows: next,
-          runId,
-          checkedAt,
-        });
-        return next;
+      const nextRows = previewRows.map((r) =>
+        r.selected && r.applicationId && !r.needsManualPick
+          ? { ...r, selected: false, selectable: false, protectedReason: "Saved ✓" }
+          : r
+      );
+      setPreviewRows(nextRows);
+      publishCache({
+        resultsByInvestorId,
+        previewRows: nextRows,
+        runId,
+        checkedAt,
+        fingerprint: currentFingerprint,
       });
     }
   };
@@ -629,13 +683,18 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
-        document.execCommand("copy");
+        const ok = document.execCommand("copy");
         ta.remove();
+        if (!ok) {
+          throw new Error("Clipboard copy returned false");
+        }
       }
-      setCopiedSummary(true);
-      setTimeout(() => setCopiedSummary(false), 2000);
+      setCopyState("copied");
+      setTimeout(() => setCopyState("idle"), 2000);
     } catch {
+      setCopyState("failed");
       setNoticeMsg("Could not copy summary to clipboard.");
+      setTimeout(() => setCopyState("idle"), 2500);
     }
   };
 
@@ -652,7 +711,11 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
 
   const renderRowStatusPill = (row: AllotmentPreviewRow) => {
     if (row.group === "allotted") {
-      const valueText = formatAllotmentRupees(row.allottedShares, pricePerSharePaisa);
+      const valueText = formatAllotmentRupees(
+        row.allottedShares,
+        pricePerSharePaisa,
+        row.discountPerSharePaisa ?? 0
+      );
       return (
         <span className="narada-status-pill pill-allotted">
           Allotted
@@ -675,17 +738,18 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
 
   const renderRowSubDetail = (row: AllotmentPreviewRow): string | null => {
     if (row.protectedReason) return row.protectedReason;
+    const parts: string[] = [];
     if (row.group === "verification_required") {
-      if (row.needsManualPick) return "Multiple bids — pick shares";
-      return row.error || "Applied — verify with registrar";
+      parts.push(row.needsManualPick ? "Multiple bids — pick shares" : row.error || "Applied — verify with registrar");
+    } else if (row.group === "error") {
+      parts.push(row.error || "Registrar check failed — retry");
+    } else if (row.group === "allotted" && !row.hasApplication) {
+      parts.push("Not logged in Applications");
     }
-    if (row.group === "error") {
-      return row.error || "Could not check";
+    if (row.hasApplication && row.isDraft) {
+      parts.push("Draft — saving marks submitted");
     }
-    if (row.group === "allotted" && !row.hasApplication) {
-      return "Not logged in Applications";
-    }
-    return null;
+    return parts.length > 0 ? parts.join(" · ") : null;
   };
 
   const handleSavePassphrase = async () => {
@@ -764,8 +828,9 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     </div>
   );
 
-  const canSaveNow = canApplyAllotmentPreview({ running, selectedCount });
-  const checkedTimeLabel = formatShortCheckedTime(checkedAt);
+  const canSaveNow = canApplyAllotmentPreview({ running, selectedCount, stale: isDataStale });
+  const checkedAge = formatCheckedAgeLabel(checkedAt, nowMs);
+  const checkedTimeLabel = checkedAge.label || (checkedAt ? `Checked ${formatShortCheckedTime(checkedAt)}` : "");
 
   return (
     <div className="narada-backdrop" role="dialog" aria-modal="true" aria-label="Check Allotment">
@@ -776,7 +841,10 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
             <div className="narada-header-title">{ipo.name}</div>
             <div className="narada-header-sub">
               Allotment {formatShortAllotmentDate(ipo.allotmentDate)}
-              {checkedTimeLabel ? ` · Checked ${checkedTimeLabel}` : ""}
+              {checkedTimeLabel ? ` · ${checkedTimeLabel}` : ""}
+              {(checkedAge.isOld || isDataStale) && (
+                <span className="narada-stale-pill"> · Stale</span>
+              )}
             </div>
           </div>
           <button
@@ -959,12 +1027,12 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                       {scopedRows.length > 0 && (
                         <button
                           type="button"
-                          className="btn btn-sm narada-copy-btn"
+                          className={`btn btn-sm narada-copy-btn ${copyState === "failed" ? "copy-failed" : ""}`}
                           onClick={() => void handleCopySummary()}
                           title="Copy PAN-free summary for WhatsApp"
                         >
-                          {copiedSummary ? <Check size={13} /> : <Copy size={13} />}
-                          {copiedSummary ? "Copied" : "Copy"}
+                          {copyState === "copied" ? <Check size={13} /> : <Copy size={13} />}
+                          {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy failed" : "Copy"}
                         </button>
                       )}
                       {failedInvestorIds.length > 0 && (
@@ -1127,8 +1195,19 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                 )}
               </div>
 
-              {/* 1-tap expansion after an Applied-only run */}
-              {scope === "applied" && !running && remainingUncheckedTargets.length > 0 && (
+              {/* Stale cache warning if underlying investors/applications/discounts changed */}
+              {isDataStale && !running && (
+                <div className="narada-stale-banner" role="status">
+                  Investors or applications changed since last check — tap Refresh before saving.
+                </div>
+              )}
+
+              {/* 1-tap expansion whenever unchecked saved PANs remain (visible in both Applied and All PANs) */}
+              {shouldShowCheckRemainingPans({
+                previewRowsCount: previewRows.length,
+                running,
+                remainingUncheckedCount: remainingUncheckedTargets.length,
+              }) && (
                 <button
                   type="button"
                   className="btn btn-sm narada-remaining-btn"
@@ -1157,6 +1236,12 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                   {visibleMainRows.map((row) => {
                     const subDetail = renderRowSubDetail(row);
                     const manualShareChoices = getManualPickShareOptions(row);
+                    const showCategory =
+                      Boolean(row.category) &&
+                      ((rowsPerInvestor.get(row.investorId) ?? 0) > 1 ||
+                        row.needsManualPick ||
+                        row.category !== "retail");
+                    const catLabel = showCategory ? formatCategoryBadge(row.category) : "";
                     return (
                       <div key={row.rowKey} className="narada-row">
                         <div className="narada-row-main">
@@ -1165,7 +1250,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                               type="checkbox"
                               checked={row.selected}
                               onChange={() => handleToggleRow(row.rowKey)}
-                              aria-label={`Select ${row.investorFullName}`}
+                              aria-label={`Select ${row.investorFullName}${catLabel ? ` (${catLabel})` : ""}`}
                               className="narada-row-check"
                             />
                           )}
@@ -1173,6 +1258,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                             <div className="narada-row-name">{row.investorFullName}</div>
                             <div className="narada-row-meta">
                               <span className="mono">{row.maskedPan}</span>
+                              {catLabel && <span className="narada-cat-badge">{catLabel}</span>}
                               {subDetail && <span> · {subDetail}</span>}
                             </div>
                           </div>
@@ -1188,12 +1274,31 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                               <button
                                 key={sh}
                                 type="button"
-                                className="pill"
+                                className={`pill ${row.manualPickedShares === sh ? "active" : ""}`}
+                                aria-pressed={row.manualPickedShares === sh}
+                                aria-label={
+                                  sh > 0
+                                    ? `Pick ${sh} shares for ${row.investorFullName}${catLabel ? ` (${catLabel})` : ""}`
+                                    : `Pick Not Allotted for ${row.investorFullName}${catLabel ? ` (${catLabel})` : ""}`
+                                }
                                 onClick={() => handleManualPick(row.rowKey, sh)}
                               >
                                 {sh > 0 ? `${sh} sh` : "Not Allotted"}
                               </button>
                             ))}
+                          </div>
+                        )}
+
+                        {row.group === "error" && !running && (
+                          <div className="narada-row-actions">
+                            <button
+                              type="button"
+                              className="narada-link-btn"
+                              aria-label={`Retry check for ${row.investorFullName}`}
+                              onClick={() => void executeCheck({ onlyInvestorIds: new Set([row.investorId]) })}
+                            >
+                              Retry this PAN
+                            </button>
                           </div>
                         )}
 

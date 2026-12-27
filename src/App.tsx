@@ -37,17 +37,18 @@ import {
 } from "./engine/migrate";
 import { computePanHash, isValidPan, maskPan, normalizePan } from "./engine/hash";
 import { AllotmentCheckerSheet, type CachedIpoAllotmentResult } from "./components/AllotmentCheckerSheet";
-import { summarizeAllotmentRows } from "./services/allotmentRunner";
-import { applyAllotmentPreviewToEngine } from "./services/allotmentRunner";
 import {
-  clearRememberedPassphrase,
+  applyAllotmentPreviewToEngine,
+  computeAllotmentCacheFingerprint,
+  summarizeAllotmentRows,
+} from "./services/allotmentRunner";
+import {
+  createRememberedPassphraseController,
   hasRememberedPassphraseRecord,
   isIdleAutoLockEnabled,
   isRememberOnDeviceEnabled,
   loadRememberedPassphrase,
-  saveRememberedPassphrase,
   setIdleAutoLockEnabled,
-  setRememberOnDeviceEnabled,
   shouldRunIdleAutoLock,
 } from "./services/rememberedPassphrase";
 import {
@@ -207,7 +208,7 @@ function formatCompactRupees(paisa: Paisa): string {
   );
 }
 
-function formatIpoHeaderMeta(ipo: IpoRecord): string {
+export function formatIpoHeaderMeta(ipo: IpoRecord): string {
   const boardLabel = ipo.board === "sme" ? "SME" : "Mainboard";
   const high = formatCompactRupees(ipo.upperBandPaisa);
   const priceLabel =
@@ -372,30 +373,25 @@ export default function App({ clock }: AppProps = {}) {
   // Per-IPO in-memory allotment results cache (cleared on lock, forget, sign-out, backup/cloud restore)
   const [allotmentCacheByIpo, setAllotmentCacheByIpo] = useState<Record<string, CachedIpoAllotmentResult>>({});
 
-  const persistRememberedPassphraseIfEnabled = async (passphrase: string): Promise<boolean> => {
-    if (!rememberDeviceRef.current) {
-      await clearRememberedPassphrase();
-      setHasRememberedKey(false);
-      return false;
-    }
-    if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
-      return false;
-    }
-    const saved = await saveRememberedPassphrase(passphrase);
-    setHasRememberedKey(saved);
-    return saved;
-  };
+  const rememberControllerRef = useRef(
+    createRememberedPassphraseController({
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      initialEnabled: rememberDeviceRef.current,
+      onPreferenceChange: (enabled) => {
+        rememberDeviceRef.current = enabled;
+        setRememberDevice(enabled);
+      },
+      onHasRecordChange: (hasRecord) => {
+        setHasRememberedKey(hasRecord);
+      },
+    })
+  );
+
+  const persistRememberedPassphraseIfEnabled = (passphrase: string): Promise<boolean> =>
+    rememberControllerRef.current.persistIfEnabled(passphrase);
 
   const updateRememberDevice = (next: boolean) => {
-    rememberDeviceRef.current = next;
-    setRememberDevice(next);
-    setRememberOnDeviceEnabled(next);
-    if (!next) {
-      void clearRememberedPassphrase();
-      setHasRememberedKey(false);
-    } else if (syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
-      void persistRememberedPassphraseIfEnabled(syncPassphraseRef.current);
-    }
+    void rememberControllerRef.current.setPreference(next, syncPassphraseRef.current);
   };
 
   // Account, Live Multi-Device Sync & Encrypted Backup/Restore Drawer (top-right)
@@ -859,6 +855,7 @@ export default function App({ clock }: AppProps = {}) {
                     return;
                   }
                   engine.restoreState(snap);
+                  setAllotmentCacheByIpo({});
                   updateBaseRevision(docData.revision);
                   updateDirty(false);
                   setHasUserData(true);
@@ -1047,7 +1044,7 @@ export default function App({ clock }: AppProps = {}) {
                 refresh();
                 return;
               } catch {
-                await clearRememberedPassphrase();
+                await rememberControllerRef.current.forget();
                 if (!cancelled) setHasRememberedKey(false);
               }
             }
@@ -1116,6 +1113,7 @@ export default function App({ clock }: AppProps = {}) {
     try {
       const snap = await decryptLocalCacheSnapshot(cached, localRestorePassphrase);
       engine.restoreState(snap);
+      setAllotmentCacheByIpo({});
       updateBaseRevision(cached.baseRevision);
       updateDirty(cached.dirty);
       setHasUserData(true);
@@ -1157,8 +1155,7 @@ export default function App({ clock }: AppProps = {}) {
   const lockVaultAndWipeMemory = (reason: "autolock" | "signout", clearRemembered = false) => {
     setAllotmentCacheByIpo({});
     if (clearRemembered || reason === "signout") {
-      void clearRememberedPassphrase();
-      setHasRememberedKey(false);
+      void rememberControllerRef.current.forget();
     }
     return performVaultLockOrSignOut(reason, {
       abortActiveRun: () => {
@@ -1395,6 +1392,7 @@ export default function App({ clock }: AppProps = {}) {
         return;
       }
       engine.restoreState(res.snapshot);
+      setAllotmentCacheByIpo({});
       const recoveredEntries = Object.entries(res.recoveredPans);
       let pansSavedNow = 0;
       if (recoveredEntries.length > 0 && syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
@@ -1437,6 +1435,7 @@ export default function App({ clock }: AppProps = {}) {
     const demo = createSeededEngine();
     demo.syncTimelineEstimates(nowIso());
     engine.restoreState(demo.exportState());
+    setAllotmentCacheByIpo({});
     setHasUserData(true);
     commitLocalMutation();
     setBackupStatus("Loaded fictional sample workspace for exploration.");
@@ -1778,7 +1777,17 @@ export default function App({ clock }: AppProps = {}) {
 
         <div className="content">
           {(() => {
-            const cachedCheck = allotmentCacheByIpo[activeIpo.id];
+            const rawCachedCheck = allotmentCacheByIpo[activeIpo.id];
+            const activeFingerprint = computeAllotmentCacheFingerprint({
+              ipo: activeIpo,
+              investors: [...engine.investors.values()],
+              applications: allApps,
+              panVault: engine.panVault,
+            });
+            const cachedCheck =
+              rawCachedCheck && rawCachedCheck.fingerprint === activeFingerprint
+                ? rawCachedCheck
+                : null;
             const savedPanCount = engine.getSavedPanCount();
             let subtitle = "Check allotment status for your PANs";
             if (cachedCheck && cachedCheck.previewRows.length > 0) {
@@ -3999,6 +4008,7 @@ export default function App({ clock }: AppProps = {}) {
         return;
       }
       engine.restoreState(migrated.snapshot);
+      setAllotmentCacheByIpo({});
       const cloudRecovered = Object.entries(migrated.recoveredPans);
       let cloudPansSaved = 0;
       if (cloudRecovered.length > 0 && syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {

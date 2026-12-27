@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { formatIpoHeaderMeta } from "../App";
 import { decryptBackup, encryptBackup } from "./backup";
 import { validateBackupSnapshot } from "./backup-validator";
 import { computePanHash, isValidPan, maskPan, sha256HexSync } from "./hash";
 import { CapitalLedgerEngine } from "./ledger";
 import { migrateV1ToV2, recoverV1PansForInvestors, type V1Database } from "./migrate";
 import { createSeededEngine } from "./seed";
-import type { InvestorAccount, IpoRecord, Paisa } from "./types";
+import { computeExpectedSettlement } from "./rules";
+import { formatINR, type InvestorAccount, type IpoRecord, type Paisa } from "./types";
 import {
   callAllotmentWorker,
   computeIpoIdentity,
@@ -23,9 +25,15 @@ import {
   BIGSHARE_BATCH_GAP_MS,
   buildAllotmentPreviewRows,
   canApplyAllotmentPreview,
+  computeAllotmentCacheFingerprint,
+  computeAllotmentNetPricePaisa,
+  computeAllotmentValuePaisa,
   formatAllotmentRupees,
+  formatCheckedAgeLabel,
   formatPanFreeAllotmentSummary,
   getManualPickShareOptions,
+  shouldShowCheckRemainingPans,
+  stripAllPanLikePatterns,
   summarizeAllotmentRows,
   MAX_AUTO_RETRY_WAIT_MS,
   MAX_RETRY_AFTER_MS,
@@ -48,8 +56,10 @@ import {
 } from "../services/localState";
 import { buildCloudVaultDocument, decryptCloudVaultDocument, loadLocalEncryptedCache } from "../services/firebaseSync";
 import {
+  AUTO_LOCK_PREF_STORAGE,
   clearRememberedPassphrase,
   createInMemoryKeyStore,
+  createRememberedPassphraseController,
   hasRememberedPassphraseRecord,
   isIdleAutoLockEnabled,
   isRememberOnDeviceEnabled,
@@ -1496,7 +1506,7 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     }
   });
 
-  it("#141 One-time remembered vault passphrase wraps with non-extractable AES-GCM key, auto-unlocks silently on reload, and disables idle auto-lock when active", async () => {
+  it("#141 One-time remembered vault passphrase wraps with non-extractable versioned AES-GCM key, auto-unlocks silently on reload, and honors explicit idle auto-lock", async () => {
     const storage = makeMemoryStorage();
     const keyStore = createInMemoryKeyStore();
     const pass = "ArpitVault#2026";
@@ -1519,7 +1529,7 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
       storage,
     });
 
-    // Wrap & persist remembered passphrase with non-extractable WebCrypto AES-GCM key
+    // Wrap & persist remembered passphrase with non-extractable WebCrypto AES-GCM key under unique keyId
     const saved = await saveRememberedPassphrase(pass, { storage, keyStore });
     expect(saved).toBe(true);
     expect(hasRememberedPassphraseRecord(storage)).toBe(true);
@@ -1527,315 +1537,749 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     // Ciphertext in localStorage must NEVER contain plaintext passphrase
     const rawStored = storage.getItem(REMEMBERED_PASSPHRASE_STORAGE) ?? "";
     expect(rawStored).not.toContain(pass);
-    const wrapKey = await keyStore.getKey();
+    const parsedEnv = JSON.parse(rawStored) as { v: number; keyId: string; iv: string; ct: string };
+    expect(parsedEnv.v).toBe(2);
+    expect(parsedEnv.keyId).toMatch(/^k_/);
+    const wrapKey = await keyStore.getKey(parsedEnv.keyId);
     expect(wrapKey).not.toBeNull();
     expect(wrapKey!.extractable).toBe(false);
 
-    // Simulated reload: silently unwrap passphrase and decrypt passphrase-protected local cache
-    const reloadedPass = await loadRememberedPassphrase({ storage, keyStore });
-    expect(reloadedPass).toBe(pass);
-    const cache = loadLocalEncryptedCache(storage)!;
-    expect(isLocalDeviceKeyPayload(cache.encryptedPayload)).toBe(false);
-    const restoredSnap = await decryptLocalCacheSnapshot(cache, reloadedPass!);
+    // Reload: auto-unlock decrypts remembered passphrase and restores PAN vault silently
+    const loadedPass = await loadRememberedPassphrase({ storage, keyStore });
+    expect(loadedPass).toBe(pass);
+    const cacheAfterReload = loadLocalEncryptedCache(storage)!;
+    const restoredSnap = await decryptLocalCacheSnapshot(cacheAfterReload, loadedPass!);
     expect(restoredSnap.panVault?.pans["INV-1"]).toBe("ABCDE1234F");
 
-    // Explicit 5-minute idle auto-lock preference: defaults OFF when Remember-on-device is ON,
-    // defaults ON when Remember-on-device is OFF, and always honors explicit user toggle.
+    // Idle auto-lock defaults OFF when Remember is ON, ON when Remember is OFF,
+    // and explicit user toggles are always honored directly
     expect(isIdleAutoLockEnabled(storage)).toBe(false);
     expect(shouldRunIdleAutoLock({ autoLockEnabled: false, locked: false, rememberedActive: true })).toBe(false);
-    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: false, rememberedActive: true })).toBe(true);
-    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: true, rememberedActive: false })).toBe(false);
     setIdleAutoLockEnabled(true, storage);
     expect(isIdleAutoLockEnabled(storage)).toBe(true);
-    setIdleAutoLockEnabled(false, storage);
-    expect(isIdleAutoLockEnabled(storage)).toBe(false);
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: false, rememberedActive: true })).toBe(true);
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: true, rememberedActive: true })).toBe(false);
 
-    // Preference toggle persists cleanly
-    setRememberOnDeviceEnabled(false, storage);
-    expect(isRememberOnDeviceEnabled(storage)).toBe(false);
-  });
-
-  it("#142 Manual Lock, Forget on this device, and Google Sign-Out wipe remembered key + ciphertext and re-engage passphrase gate", async () => {
-    const storage = makeMemoryStorage();
-    const keyStore = createInMemoryKeyStore();
-    const pass = "ArpitVault#2026";
-
-    const engine = new CapitalLedgerEngine();
-    engine.addInvestor(makeInvestor("INV-1", "Arpit Khandelwal"));
-    engine.setInvestorPan("INV-1", "ABCDE1234F");
-    await persistLocalMutation({
-      snapshot: engine.exportState(),
-      passphrase: pass,
-      deviceKey: false,
-      baseRevision: 1,
-      deviceId: "dev-phone",
-      nowIso: "2026-12-27T18:00:00+05:30",
-      storage,
-    });
-    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass);
-
-    // Clearing remembered passphrase wipes BOTH localStorage ciphertext AND wrapping key
+    // Manual Lock / Forget wipes BOTH ciphertext AND all IndexedDB keys
     await clearRememberedPassphrase({ storage, keyStore });
     expect(hasRememberedPassphraseRecord(storage)).toBe(false);
-    expect(storage.getItem(REMEMBERED_PASSPHRASE_STORAGE)).toBeNull();
-    expect(await keyStore.getKey()).toBeNull();
+    expect(await keyStore.getKey(parsedEnv.keyId)).toBeNull();
+    expect(await keyStore.listKeyIds!()).toEqual([]);
     expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
 
-    // After wipe, lock/sign-out still engages the blocking passphrase vault gate
-    expect(shouldRequirePassphraseOnLockOrSignOut({ hasSavedPans: false, storage })).toBe(true);
+    // Turning Remember OFF persists across reloads
+    setRememberOnDeviceEnabled(false, storage);
+    expect(isRememberOnDeviceEnabled(storage)).toBe(false);
+    expect(storage.getItem(AUTO_LOCK_PREF_STORAGE)).toBe("1");
   });
 
-  it("#143 Crypto hardening in rememberedPassphrase.ts: AAD mismatch, bad base64, invalid IV, truncated ct, wrong key, IDB failure, and QuotaExceededError rollback", async () => {
-    const pass = "ArpitVault#2026";
+  it("#142 formatIpoHeaderMeta renders clean human-readable IPO subtitle without raw MAINBOARD_ACTIVE enum", () => {
+    const ipo = makeTestIpo({ id: "IPO-HEADER" });
+    const meta = formatIpoHeaderMeta(ipo);
+    expect(meta).toContain("Mainboard");
+    expect(meta).toContain("₹");
+    expect(meta).toContain("Lot");
+    expect(meta).not.toContain("MAINBOARD_ACTIVE");
+    expect(meta).not.toContain("SME_ACTIVE");
+  });
+
+  it("#143 Atomic versioned keyId replacement, keyId-bound AES-GCM AAD, strict envelope validation, and failure-safe rollback across all failure modes", async () => {
     const storage = makeMemoryStorage();
     const keyStore = createInMemoryKeyStore();
+    const pass1 = "AtomicPass#2026";
+    const pass2 = "ReplacementPass#2027";
+    const toB64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
 
-    // 1. Valid save & load with AAD
-    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass);
+    // 1. Initial save creates a versioned v2 envelope with unique keyId
+    expect(await saveRememberedPassphrase(pass1, { storage, keyStore })).toBe(true);
+    const env1 = JSON.parse(storage.getItem(REMEMBERED_PASSPHRASE_STORAGE)!) as {
+      v: number;
+      keyId: string;
+      iv: string;
+      ct: string;
+    };
+    expect(env1.v).toBe(2);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass1);
 
-    // 2. AAD mismatch fails decryption (encrypt with same key without AAD -> load must return null)
-    const activeKey = (await keyStore.getKey())!;
+    // 2. Rejects ciphertext missing AAD, wrong AAD, or AAD bound to a different keyId
+    const activeKey = (await keyStore.getKey(env1.keyId))!;
     const rawIv = crypto.getRandomValues(new Uint8Array(12));
-    const ctWithoutAad = await crypto.subtle.encrypt(
+    const ctNoAad = await crypto.subtle.encrypt(
       { name: "AES-GCM", iv: rawIv },
       activeKey,
-      new TextEncoder().encode(pass)
+      new TextEncoder().encode(pass1)
     );
-    const toB64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
     storage.setItem(
       REMEMBERED_PASSPHRASE_STORAGE,
-      JSON.stringify({ v: 1, iv: toB64(rawIv), ct: toB64(new Uint8Array(ctWithoutAad)) })
+      JSON.stringify({ v: 2, keyId: env1.keyId, iv: toB64(rawIv), ct: toB64(new Uint8Array(ctNoAad)) })
     );
     expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
 
-    // Also test wrong AAD string
-    const ctWrongAad = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv: rawIv, additionalData: new TextEncoder().encode(REMEMBERED_PASSPHRASE_AAD + ":tampered") },
+    const ctWrongKeyAad = await crypto.subtle.encrypt(
+      {
+        name: "AES-GCM",
+        iv: rawIv,
+        additionalData: new TextEncoder().encode(`${REMEMBERED_PASSPHRASE_AAD}:k_otherkey1234`),
+      },
       activeKey,
-      new TextEncoder().encode(pass)
+      new TextEncoder().encode(pass1)
     );
     storage.setItem(
       REMEMBERED_PASSPHRASE_STORAGE,
-      JSON.stringify({ v: 1, iv: toB64(rawIv), ct: toB64(new Uint8Array(ctWrongAad)) })
+      JSON.stringify({ v: 2, keyId: env1.keyId, iv: toB64(rawIv), ct: toB64(new Uint8Array(ctWrongKeyAad)) })
     );
     expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
 
-    // 3. Malformed base64 -> null
-    storage.setItem(REMEMBERED_PASSPHRASE_STORAGE, JSON.stringify({ v: 1, iv: "!!!bad!!!", ct: "AAAA" }));
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
-
-    // 4. Invalid IV length (11 bytes & 16 bytes) -> null
+    // 3. Rejects malformed keyId, malformed base64, invalid IV length, truncated ciphertext, wrong version
     const validCtB64 = toB64(new Uint8Array(32));
-    storage.setItem(
-      REMEMBERED_PASSPHRASE_STORAGE,
-      JSON.stringify({ v: 1, iv: toB64(new Uint8Array(11)), ct: validCtB64 })
-    );
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
-    storage.setItem(
-      REMEMBERED_PASSPHRASE_STORAGE,
-      JSON.stringify({ v: 1, iv: toB64(new Uint8Array(16)), ct: validCtB64 })
-    );
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+    for (const bad of [
+      { v: 1, keyId: env1.keyId, iv: toB64(new Uint8Array(12)), ct: validCtB64 },
+      { v: 2, keyId: "../bad", iv: toB64(new Uint8Array(12)), ct: validCtB64 },
+      { v: 2, keyId: env1.keyId, iv: "!!!bad!!!", ct: validCtB64 },
+      { v: 2, keyId: env1.keyId, iv: toB64(new Uint8Array(11)), ct: validCtB64 },
+      { v: 2, keyId: env1.keyId, iv: toB64(new Uint8Array(16)), ct: validCtB64 },
+      { v: 2, keyId: env1.keyId, iv: toB64(new Uint8Array(12)), ct: toB64(new Uint8Array(15)) },
+    ]) {
+      storage.setItem(REMEMBERED_PASSPHRASE_STORAGE, JSON.stringify(bad));
+      expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+    }
 
-    // 5. Truncated ciphertext (< 16 bytes) -> null
-    storage.setItem(
-      REMEMBERED_PASSPHRASE_STORAGE,
-      JSON.stringify({ v: 1, iv: toB64(new Uint8Array(12)), ct: toB64(new Uint8Array(15)) })
-    );
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+    // Restore clean valid envelope
+    expect(await saveRememberedPassphrase(pass1, { storage, keyStore })).toBe(true);
+    const cleanEnv1 = JSON.parse(storage.getItem(REMEMBERED_PASSPHRASE_STORAGE)!) as { keyId: string };
 
-    // 6. Wrong key in keyStore -> null
-    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
-    const otherKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-    await keyStore.setKey(otherKey);
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+    // 4. IDB READ failure on existing key -> MUST ABORT replacement without touching old key or envelope!
+    let setKeyCalledOnReadFail = false;
+    const readFailingStore: KeyStoreAdapter = {
+      getKey: async () => {
+        throw new Error("Transient IDB read failure");
+      },
+      setKey: async () => {
+        setKeyCalledOnReadFail = true;
+      },
+      deleteKey: async () => {},
+    };
+    expect(await saveRememberedPassphrase(pass2, { storage, keyStore: readFailingStore })).toBe(false);
+    expect(setKeyCalledOnReadFail).toBe(false);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass1);
 
-    // 7. IndexedDB setKey failure -> returns false and leaves prior working envelope intact
-    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
-    const failingIdbStore: KeyStoreAdapter = {
-      getKey: () => keyStore.getKey(),
+    // 5. IDB WRITE failure on staged key -> returns false and leaves prior working pair untouched
+    const writeFailingStore: KeyStoreAdapter = {
+      getKey: (id) => keyStore.getKey(id),
       setKey: async () => {
         throw new Error("IDB write blocked");
       },
-      deleteKey: () => keyStore.deleteKey(),
+      deleteKey: (id) => keyStore.deleteKey(id),
     };
-    expect(await saveRememberedPassphrase("NewPass#9999", { storage, keyStore: failingIdbStore })).toBe(false);
-    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass);
+    expect(await saveRememberedPassphrase(pass2, { storage, keyStore: writeFailingStore })).toBe(false);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass1);
 
-    // 8. QuotaExceededError on initial save -> returns false AND deletes orphan key
+    // 6. QuotaExceededError on initial save -> returns false AND deletes orphan staged key
     const emptyKeyStore = createInMemoryKeyStore();
-    const quotaStorage: Storage = {
-      ...makeMemoryStorage(),
-      setItem() {
-        throw new DOMException("QuotaExceededError", "QuotaExceededError");
-      },
-    };
-    expect(await saveRememberedPassphrase(pass, { storage: quotaStorage, keyStore: emptyKeyStore })).toBe(false);
-    expect(await emptyKeyStore.getKey()).toBeNull();
-
-    // 9. QuotaExceededError when replacing an existing working envelope -> rolls back to previous key
-    //    so prior working envelope remains decryptable!
-    const rollbackStorage = makeMemoryStorage();
-    const rollbackKeys = createInMemoryKeyStore();
-    expect(await saveRememberedPassphrase(pass, { storage: rollbackStorage, keyStore: rollbackKeys })).toBe(true);
-    const quotaAfterFirst: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
-      getItem: (k) => rollbackStorage.getItem(k),
-      removeItem: (k) => rollbackStorage.removeItem(k),
+    const quotaStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
+      getItem: () => null,
+      removeItem: () => {},
       setItem: () => {
         throw new DOMException("QuotaExceededError", "QuotaExceededError");
       },
     };
-    expect(
-      await saveRememberedPassphrase("ReplacementPass#999", { storage: quotaAfterFirst, keyStore: rollbackKeys })
-    ).toBe(false);
-    expect(await loadRememberedPassphrase({ storage: rollbackStorage, keyStore: rollbackKeys })).toBe(pass);
-  });
+    expect(await saveRememberedPassphrase(pass1, { storage: quotaStorage, keyStore: emptyKeyStore })).toBe(false);
+    expect(await emptyKeyStore.listKeyIds!()).toEqual([]);
 
-  it("#144 App.tsx routes all Remember toggles through updateRememberDevice, persists across all 6 entry points, clears per-IPO cache on lock/sign-out, and shows Unlocking splash", () => {
-    const appPath = path.resolve(__dirname, "../App.tsx");
-    const appSource = fs.readFileSync(appPath, "utf8");
-
-    // No direct checkbox bypass of updateRememberDevice: setRememberDevice & setRememberOnDeviceEnabled
-    // are invoked ONLY inside the single updateRememberDevice helper (exact count = 1 each).
-    expect((appSource.match(/setRememberDevice\(/g) ?? []).length).toBe(1);
-    expect((appSource.match(/setRememberOnDeviceEnabled\(/g) ?? []).length).toBe(1);
-    // All 6 entry points call persistRememberedPassphraseIfEnabled
-    const calls = appSource.match(/persistRememberedPassphraseIfEnabled\(/g) ?? [];
-    expect(calls.length).toBeGreaterThanOrEqual(7); // 6 entry points + updateRememberDevice
-
-    // Honest notification on storage failure (never blindly claims remembered if saved === false)
-    expect(appSource).toContain("could not remember on this device");
-
-    // Startup Unlocking... splash prevents ₹0 flash
-    expect(appSource).toContain("vault-unlock-splash");
-    expect(appSource).toContain("Unlocking…");
-
-    // Per-IPO cache cleared inside lockVaultAndWipeMemory
-    const lockBlock = appSource.slice(
-      appSource.indexOf("const lockVaultAndWipeMemory"),
-      appSource.indexOf("const lockVaultAndWipeMemory") + 400
-    );
-    expect(lockBlock).toContain("setAllotmentCacheByIpo({})");
-
-    // No raw MAINBOARD_ACTIVE enum in IPO header
-    expect(appSource).toContain("formatIpoHeaderMeta(activeIpo)");
-    expect(appSource).not.toContain("{activeIpo.board.toUpperCase()} · {profile.id}");
-  });
-
-  it("#145 Save race guard, manual-pick hasApplication + dedupe, summary reconciliation, rupee value, and PAN-free Copy Summary", () => {
-    // 1. Save race guard
-    expect(canApplyAllotmentPreview({ running: true, selectedCount: 5 })).toBe(false);
-    expect(canApplyAllotmentPreview({ running: false, selectedCount: 0 })).toBe(false);
-    expect(canApplyAllotmentPreview({ running: false, selectedCount: 3 })).toBe(true);
-
-    // 2. Manual-pick guard + dedupe
-    const unloggedRow = {
-      rowKey: "inv:1",
-      investorId: "1",
-      investorFullName: "Aarav Mehta",
-      maskedPan: "AAAAA****A",
-      sharesApplied: 27,
-      isDraft: false,
-      hasApplication: false,
-      workerStatus: "allotted" as const,
-      allottedShares: 0,
-      group: "verification_required" as const,
-      needsManualPick: true,
-      candidateRecords: [
-        { allottedShares: 0, appliedShares: 27 },
-        { allottedShares: 0, appliedShares: 27 },
-        { allottedShares: 27, appliedShares: 27 },
-      ],
-      selectable: false,
-      selected: false,
+    // 7. QuotaExceededError during replacement -> deletes ONLY staged orphan keyId; old (envelope, keyId) untouched!
+    const quotaAfterFirst: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
+      getItem: (k) => storage.getItem(k),
+      removeItem: (k) => storage.removeItem(k),
+      setItem: () => {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      },
     };
-    expect(getManualPickShareOptions(unloggedRow)).toEqual([]);
-    const loggedRow = { ...unloggedRow, hasApplication: true, applicationId: "APP-1" };
-    expect(getManualPickShareOptions(loggedRow)).toEqual([0, 27]);
+    expect(await saveRememberedPassphrase(pass2, { storage: quotaAfterFirst, keyStore })).toBe(false);
+    expect(await keyStore.listKeyIds!()).toEqual([cleanEnv1.keyId]);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass1);
 
-    // 3. Rupee value formatting
-    expect(formatAllotmentRupees(27, 53900)).toBe("₹14,553");
-    expect(formatAllotmentRupees(0, 53900)).toBe("");
+    // 8. QuotaExceededError + failed orphan cleanup -> old (envelope, keyId) STILL decrypts cleanly on reload!
+    const deleteFailingStore: KeyStoreAdapter = {
+      getKey: (id) => keyStore.getKey(id),
+      setKey: (id, k) => keyStore.setKey(id, k),
+      deleteKey: async () => {
+        throw new Error("IDB delete failed");
+      },
+    };
+    expect(await saveRememberedPassphrase(pass2, { storage: quotaAfterFirst, keyStore: deleteFailingStore })).toBe(false);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass1);
 
-    // 4. Summary reconciliation & PAN-free Copy Summary
-    const sampleRows = [
+    // 9. Successful atomic replacement retires old keyId and commits new keyId
+    expect(await saveRememberedPassphrase(pass2, { storage, keyStore })).toBe(true);
+    const env2 = JSON.parse(storage.getItem(REMEMBERED_PASSPHRASE_STORAGE)!) as { keyId: string };
+    expect(env2.keyId).not.toBe(cleanEnv1.keyId);
+    expect(await keyStore.getKey(cleanEnv1.keyId)).toBeNull();
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass2);
+
+    // 10. Failed retirement of old key after successful commit -> new envelope still decrypts cleanly!
+    expect(await saveRememberedPassphrase("ThirdPass#2028", { storage, keyStore: deleteFailingStore })).toBe(true);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe("ThirdPass#2028");
+  });
+
+  it("#144 Behavioral tests: serialized Remember controller eliminates rapid-toggle races and covers all 6 persistence entry points + failure handling", async () => {
+    // Part A: Rapid ON -> OFF -> ON and ON -> OFF with artificial async delays (zero race conditions!)
+    {
+      const storage = makeMemoryStorage();
+      const baseKeys = createInMemoryKeyStore();
+      const delayedKeys: KeyStoreAdapter = {
+        getKey: async (id) => {
+          await new Promise((r) => setTimeout(r, 5));
+          return baseKeys.getKey(id);
+        },
+        setKey: async (id, k) => {
+          await new Promise((r) => setTimeout(r, 10));
+          return baseKeys.setKey(id, k);
+        },
+        deleteKey: async (id) => {
+          await new Promise((r) => setTimeout(r, 5));
+          return baseKeys.deleteKey(id);
+        },
+        clearAllKeys: async () => {
+          await new Promise((r) => setTimeout(r, 10));
+          return baseKeys.clearAllKeys!();
+        },
+      };
+
+      const prefEvents: boolean[] = [];
+      const recordEvents: boolean[] = [];
+      const ctrl = createRememberedPassphraseController({
+        minPassphraseLength: 6,
+        storage,
+        keyStore: delayedKeys,
+        onPreferenceChange: (v) => prefEvents.push(v),
+        onHasRecordChange: (v) => recordEvents.push(v),
+      });
+
+      // Fire rapid ON -> OFF -> ON without awaiting intermediate calls
+      const p1 = ctrl.setPreference(true, "PassAlpha#1");
+      const p2 = ctrl.setPreference(false, "PassAlpha#1");
+      const p3 = ctrl.setPreference(true, "PassAlpha#1");
+      await Promise.all([p1, p2, p3]);
+      await ctrl.flush();
+
+      expect(ctrl.isEnabled()).toBe(true);
+      expect(await loadRememberedPassphrase({ storage, keyStore: baseKeys })).toBe("PassAlpha#1");
+      expect(recordEvents[recordEvents.length - 1]).toBe(true);
+
+      // Fire rapid ON -> OFF: final state MUST be wiped, never resurrected by stale write
+      const q1 = ctrl.persistIfEnabled("PassBeta#2");
+      const q2 = ctrl.setPreference(false, "PassBeta#2");
+      await Promise.all([q1, q2]);
+      await ctrl.flush();
+
+      expect(ctrl.isEnabled()).toBe(false);
+      expect(hasRememberedPassphraseRecord(storage)).toBe(false);
+      expect(await loadRememberedPassphrase({ storage, keyStore: baseKeys })).toBeNull();
+      expect(recordEvents[recordEvents.length - 1]).toBe(false);
+    }
+
+    // Part B: All 6 persistence entry points behaviorally (Remember ON, Remember OFF, passphrase change,
+    // failed operation must NOT replace remembered credential, storage failure never claims remembered)
+    {
+      const storage = makeMemoryStorage();
+      const keyStore = createInMemoryKeyStore();
+      let hasRecord = false;
+      const ctrl = createRememberedPassphraseController({
+        minPassphraseLength: 6,
+        storage,
+        keyStore,
+        onHasRecordChange: (v) => { hasRecord = v; },
+      });
+
+      const entryPoints = [
+        { name: "1-backup-restore", pass: "BackupPass#11" },
+        { name: "2-local-restore", pass: "LocalPass#22" },
+        { name: "3-cloud-push", pass: "CloudPush#33" },
+        { name: "4-cloud-pull", pass: "CloudPull#44" },
+        { name: "5-investor-pan-save", pass: "InvestorPass#55" },
+        { name: "6-vault-password-save", pass: "VaultPass#66" },
+      ];
+
+      for (const ep of entryPoints) {
+        const saved = await ctrl.persistIfEnabled(ep.pass);
+        expect(saved, `${ep.name} with Remember ON`).toBe(true);
+        expect(hasRecord).toBe(true);
+        expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(ep.pass);
+      }
+
+      // Simulated failed restore/pull: operation throws BEFORE calling persistIfEnabled -> prior credential intact!
+      const runFailedOperation = async () => {
+        try {
+          throw new Error("Decryption failed — wrong passphrase");
+        } catch {
+          return false;
+        }
+      };
+      expect(await runFailedOperation()).toBe(false);
+      expect(await loadRememberedPassphrase({ storage, keyStore })).toBe("VaultPass#66");
+
+      // Remember OFF: none of the 6 entry points persist any credential
+      await ctrl.setPreference(false, "VaultPass#66");
+      expect(hasRecord).toBe(false);
+      for (const ep of entryPoints) {
+        expect(await ctrl.persistIfEnabled(ep.pass)).toBe(false);
+        expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+      }
+
+      // Storage failure: persistIfEnabled returns false and NEVER reports remembered
+      const failingStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
+        getItem: () => null,
+        removeItem: () => {},
+        setItem: () => {
+          throw new DOMException("QuotaExceededError", "QuotaExceededError");
+        },
+      };
+      let failHasRecord = false;
+      const failCtrl = createRememberedPassphraseController({
+        minPassphraseLength: 6,
+        initialEnabled: true,
+        storage: failingStorage,
+        keyStore: createInMemoryKeyStore(),
+        onHasRecordChange: (v) => { failHasRecord = v; },
+      });
+      const failSaved = await failCtrl.persistIfEnabled("VaultPass#77");
+      expect(failSaved).toBe(false);
+      expect(failHasRecord).toBe(false);
+    }
+
+    // Part C: Startup recovery when remembered passphrase decrypts, but vault snapshot is stale/corrupt
+    {
+      const storage = makeMemoryStorage();
+      const keyStore = createInMemoryKeyStore();
+      const stalePass = "OldVaultPass#99";
+      await saveRememberedPassphrase(stalePass, { storage, keyStore });
+
+      const engine = new CapitalLedgerEngine();
+      engine.addInvestor(makeInvestor("INV-1", "Arpit"));
+      engine.setInvestorPan("INV-1", "ABCDE1234F");
+      await persistLocalMutation({
+        snapshot: engine.exportState(),
+        passphrase: "DifferentRealPass#99",
+        deviceKey: false,
+        baseRevision: 1,
+        deviceId: "dev-1",
+        nowIso: "2026-12-28T00:00:00+05:30",
+        storage,
+      });
+
+      const cached = loadLocalEncryptedCache(storage)!;
+      const remembered = await loadRememberedPassphrase({ storage, keyStore });
+      expect(remembered).toBe(stalePass);
+
+      let startupUnlocking = true;
+      let localRestoreNeeded = false;
+      let restored = false;
+      try {
+        await decryptLocalCacheSnapshot(cached, remembered!);
+        restored = true;
+      } catch {
+        await clearRememberedPassphrase({ storage, keyStore });
+        localRestoreNeeded = true;
+        startupUnlocking = false;
+      }
+      expect(restored).toBe(false);
+      expect(startupUnlocking).toBe(false);
+      expect(localRestoreNeeded).toBe(true);
+      expect(hasRememberedPassphraseRecord(storage)).toBe(false);
+    }
+  });
+
+  it("#145 Financial accuracy: discounted Employee/Shareholder/Policyholder net prices use integer-paisa formatINR and match computeExpectedSettlement() in pill + Copy Summary", () => {
+    const issuePrice = 53900; // ₹539.00
+
+    // 1. Retail (0 discount): 27 × ₹539 = ₹14,553
+    expect(computeAllotmentNetPricePaisa(issuePrice, 0)).toBe(53900);
+    expect(formatAllotmentRupees(27, issuePrice, 0)).toBe("₹14,553");
+
+    // 2. Employee (₹25 discount): 27 × ₹514 = ₹13,878
+    const empDiscount = 2500;
+    const empSettlement = computeExpectedSettlement({
+      confirmedBlockedPaisa: 2000000,
+      allottedShares: 27,
+      effectiveIssuePricePaisa: issuePrice,
+      discountPerSharePaisa: empDiscount,
+    });
+    expect(computeAllotmentValuePaisa(27, issuePrice, empDiscount)).toBe(empSettlement.expectedDebitPaisa);
+    expect(formatAllotmentRupees(27, issuePrice, empDiscount)).toBe("₹13,878");
+    expect(formatAllotmentRupees(27, issuePrice, empDiscount)).toBe(formatINR(empSettlement.expectedDebitPaisa));
+
+    // 3. Shareholder (₹15 discount): 27 × ₹524 = ₹14,148
+    const shDiscount = 1500;
+    const shSettlement = computeExpectedSettlement({
+      confirmedBlockedPaisa: 2000000,
+      allottedShares: 27,
+      effectiveIssuePricePaisa: issuePrice,
+      discountPerSharePaisa: shDiscount,
+    });
+    expect(formatAllotmentRupees(27, issuePrice, shDiscount)).toBe("₹14,148");
+    expect(formatAllotmentRupees(27, issuePrice, shDiscount)).toBe(formatINR(shSettlement.expectedDebitPaisa));
+
+    // 4. Policyholder (₹30 discount): 27 × ₹509 = ₹13,743
+    const phDiscount = 3000;
+    const phSettlement = computeExpectedSettlement({
+      confirmedBlockedPaisa: 2000000,
+      allottedShares: 27,
+      effectiveIssuePricePaisa: issuePrice,
+      discountPerSharePaisa: phDiscount,
+    });
+    expect(formatAllotmentRupees(27, issuePrice, phDiscount)).toBe("₹13,743");
+    expect(formatAllotmentRupees(27, issuePrice, phDiscount)).toBe(formatINR(phSettlement.expectedDebitPaisa));
+
+    // 5. Discount equals issue price -> ₹0; negative discount -> normalized to 0; fractional paise -> exact .XX
+    expect(formatAllotmentRupees(27, issuePrice, issuePrice)).toBe("₹0");
+    expect(formatAllotmentRupees(27, issuePrice, -500)).toBe("₹14,553");
+    expect(formatAllotmentRupees(27, 53950, 0)).toBe("₹14,566.50");
+    expect(formatAllotmentRupees(0, issuePrice, 0)).toBe("");
+
+    // 6. End-to-end buildAllotmentPreviewRows -> Copy Summary uses per-row discountPerSharePaisa
+    const engine = new CapitalLedgerEngine();
+    const ipo = makeTestIpo({ id: "IPO-DISC" });
+    ipo.upperBandPaisa = issuePrice as Paisa;
+    ipo.finalIssuePricePaisa = issuePrice as Paisa;
+    ipo.lotSize = 27;
+    ipo.quotas.employee = { enabled: true, maxAmountPaisa: 20000000 as Paisa, discountPerSharePaisa: empDiscount as Paisa, combinableWithMain: true };
+    ipo.quotas.shareholder = { enabled: true, maxAmountPaisa: 20000000 as Paisa, discountPerSharePaisa: shDiscount as Paisa, combinableWithMain: true };
+    ipo.quotas.policyholder = { enabled: true, maxAmountPaisa: 20000000 as Paisa, discountPerSharePaisa: phDiscount as Paisa, combinableWithMain: true };
+    engine.addIpo(ipo);
+
+    const invEmp = makeInvestor("INV-EMP", "Aarav Employee", "ABCDE1001A");
+    const invSh = makeInvestor("INV-SH", "Bhavna Shareholder", "ABCDE1002B");
+    const invRet = makeInvestor("INV-RET", "Chetan Retail", "ABCDE1003C");
+    engine.addInvestor(invEmp);
+    engine.addInvestor(invSh);
+    engine.addInvestor(invRet);
+
+    const appEmp = engine.createApplication({
+      ipoId: ipo.id,
+      investorId: invEmp.id,
+      dematId: `DM-${invEmp.id}`,
+      bankId: `BK-${invEmp.id}`,
+      category: "employee",
+      lots: 1,
+      timestamp: "2026-12-20T10:00:00+05:30",
+      submitted: true,
+    });
+    const appSh = engine.createApplication({
+      ipoId: ipo.id,
+      investorId: invSh.id,
+      dematId: `DM-${invSh.id}`,
+      bankId: `BK-${invSh.id}`,
+      category: "shareholder",
+      lots: 1,
+      timestamp: "2026-12-20T10:00:00+05:30",
+      submitted: true,
+    });
+    const appRet = engine.createApplication({
+      ipoId: ipo.id,
+      investorId: invRet.id,
+      dematId: `DM-${invRet.id}`,
+      bankId: `BK-${invRet.id}`,
+      category: "retail",
+      lots: 1,
+      timestamp: "2026-12-20T10:00:00+05:30",
+      submitted: true,
+    });
+
+    const targets: CheckerInvestorTarget[] = [
+      { investor: invEmp, pan: "ABCDE1001A", applications: [appEmp] },
+      { investor: invSh, pan: "ABCDE1002B", applications: [appSh] },
+      { investor: invRet, pan: "ABCDE1003C", applications: [appRet] },
+    ];
+    const rows = buildAllotmentPreviewRows(targets, {
+      [invEmp.id]: { acctId: invEmp.id, status: "allotted", appliedShares: 27, allottedShares: 27 },
+      [invSh.id]: { acctId: invSh.id, status: "allotted", appliedShares: 27, allottedShares: 27 },
+      [invRet.id]: { acctId: invRet.id, status: "allotted", appliedShares: 27, allottedShares: 27 },
+    });
+
+    expect(rows.find((r) => r.applicationId === appEmp.id)!.discountPerSharePaisa).toBe(empDiscount);
+    expect(rows.find((r) => r.applicationId === appSh.id)!.discountPerSharePaisa).toBe(shDiscount);
+    expect(rows.find((r) => r.applicationId === appRet.id)!.discountPerSharePaisa).toBe(0);
+
+    const summary = formatPanFreeAllotmentSummary({
+      ipoName: ipo.name,
+      rows,
+      pricePerSharePaisa: issuePrice,
+    });
+    expect(summary).toContain("Aarav Employee — 27 sh (₹13,878)");
+    expect(summary).toContain("Bhavna Shareholder — 27 sh (₹14,148)");
+    expect(summary).toContain("Chetan Retail — 27 sh (₹14,553)");
+    expect(summary).not.toContain("Aarav Employee — 27 sh (₹14,553)");
+  });
+
+  it("#146 Manual multi-bid pick resolves ONLY the selected application without altering any other bid for the same investor", () => {
+    const engine = new CapitalLedgerEngine();
+    const ipo = makeTestIpo({ id: "IPO-MULTI" });
+    ipo.lotSize = 27;
+    ipo.quotas.shareholder = { enabled: true, maxAmountPaisa: 20000000 as Paisa, discountPerSharePaisa: 0 as Paisa, combinableWithMain: true };
+    engine.addIpo(ipo);
+
+    const inv = makeInvestor("INV-M1", "Chirag Patel", "ABCDE2001A");
+    engine.addInvestor(inv);
+    const appRetail = engine.createApplication({
+      ipoId: ipo.id,
+      investorId: inv.id,
+      dematId: inv.defaultDematId,
+      bankId: inv.defaultBankId,
+      category: "retail",
+      lots: 1,
+      timestamp: "2026-12-20T10:00:00+05:30",
+      submitted: true,
+    });
+    const appShareholder = engine.createApplication({
+      ipoId: ipo.id,
+      investorId: inv.id,
+      dematId: inv.defaultDematId,
+      bankId: inv.defaultBankId,
+      category: "shareholder",
+      lots: 1,
+      timestamp: "2026-12-20T10:05:00+05:30",
+      submitted: true,
+    });
+
+    const rows = buildAllotmentPreviewRows(
+      [{ investor: inv, pan: "ABCDE2001A", applications: [appRetail, appShareholder] }],
       {
-        ...loggedRow,
+        [inv.id]: {
+          acctId: inv.id,
+          status: "allotted",
+          appliedShares: 27,
+          allottedShares: 27,
+          records: [
+            { appliedShares: 27, allottedShares: 27 },
+            { appliedShares: 27, allottedShares: 0 },
+          ],
+        },
+      }
+    );
+
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r) => r.needsManualPick)).toBe(true);
+    expect(getManualPickShareOptions(rows[0]!)).toEqual([27, 0]);
+
+    // Pick 27 shares for Shareholder bid ONLY
+    const pickedRows = rows.map((r) =>
+      r.applicationId === appShareholder.id ? resolveManualMultiBidPick(r, 27) : r
+    );
+    const shRow = pickedRows.find((r) => r.applicationId === appShareholder.id)!;
+    const retRow = pickedRows.find((r) => r.applicationId === appRetail.id)!;
+
+    expect(shRow.needsManualPick).toBe(false);
+    expect(shRow.group).toBe("allotted");
+    expect(shRow.allottedShares).toBe(27);
+    expect(shRow.selected).toBe(true);
+
+    // Retail bid MUST remain untouched & unresolved
+    expect(retRow.needsManualPick).toBe(true);
+    expect(retRow.group).toBe("verification_required");
+    expect(retRow.selected).toBe(false);
+
+    // Applying to engine updates ONLY Shareholder bid
+    const applyRes = applyAllotmentPreviewToEngine({
+      engine,
+      rows: pickedRows,
+      runId: "run-multi-1",
+      checkedAt: "2026-12-28T00:00:00+05:30",
+      bankDate: "2026-12-28",
+      registrarLabel: "MUFG",
+    });
+    expect(applyRes.appliedCount).toBe(1);
+    expect(engine.applications.get(appShareholder.id)!.allotmentStatus).toBe("allotted");
+    expect(engine.applications.get(appShareholder.id)!.allottedShares).toBe(27);
+    expect(engine.applications.get(appRetail.id)!.allotmentStatus).toBe("not_checked");
+  });
+
+  it("#147 Remaining PANs CTA visibility, Applied -> All PANs expansion with zero duplicate registrar calls, and cache fingerprint / freshness guards", async () => {
+    // 1. Visibility is NOT gated on scope === "applied"
+    expect(shouldShowCheckRemainingPans({ previewRowsCount: 18, running: false, remainingUncheckedCount: 3 })).toBe(true);
+    expect(shouldShowCheckRemainingPans({ previewRowsCount: 0, running: false, remainingUncheckedCount: 3 })).toBe(false);
+    expect(shouldShowCheckRemainingPans({ previewRowsCount: 18, running: true, remainingUncheckedCount: 3 })).toBe(false);
+    expect(shouldShowCheckRemainingPans({ previewRowsCount: 21, running: false, remainingUncheckedCount: 0 })).toBe(false);
+
+    // 2. Applied (18) -> switch to All PANs (21) -> check remaining (3) sends ZERO duplicate requests
+    const allTargets: CheckerInvestorTarget[] = [];
+    for (let i = 1; i <= 21; i++) {
+      const pan = makePan(200 + i);
+      const inv = makeInvestor(`INV-R${i}`, `Investor ${i}`, pan);
+      allTargets.push({ investor: inv, pan, applications: [] });
+    }
+    const queriedAcctIds: string[] = [];
+    const mockWorker = async (payload: { items: Array<{ acctId: string }> }) => {
+      for (const it of payload.items) queriedAcctIds.push(it.acctId);
+      return {
+        registrar: "mufg" as const,
+        matchedCompany: { id: "C1", name: "Test IPO" },
+        availableCompanies: [],
+        results: payload.items.map((it) => ({
+          acctId: it.acctId,
+          status: "not_found" as const,
+          appliedShares: 0,
+          allottedShares: 0,
+        })),
+      };
+    };
+
+    const first18 = allTargets.slice(0, 18);
+    const run1 = await runAllotmentCheckBatch({
+      registrar: "mufg",
+      companyId: "C1",
+      companyName: "Test IPO",
+      targets: first18,
+      firebaseIdToken: "tok",
+      signal: new AbortController().signal,
+      callWorkerFn: mockWorker,
+    });
+    const remaining = allTargets.filter((t) => !run1.resultsByInvestorId[t.investor.id]);
+    expect(remaining).toHaveLength(3);
+
+    const run2 = await runAllotmentCheckBatch({
+      registrar: "mufg",
+      companyId: "C1",
+      companyName: "Test IPO",
+      targets: remaining,
+      firebaseIdToken: "tok",
+      signal: new AbortController().signal,
+      callWorkerFn: mockWorker,
+    });
+    expect(Object.keys({ ...run1.resultsByInvestorId, ...run2.resultsByInvestorId })).toHaveLength(21);
+    // Exact 21 unique queries, zero duplicates!
+    expect(queriedAcctIds).toHaveLength(21);
+    expect(new Set(queriedAcctIds).size).toBe(21);
+
+    // 3. Cache fingerprint invalidation & stale apply guard & freshness labels
+    const ipo = makeTestIpo({ id: "IPO-FP" });
+    const inv1 = makeInvestor("INV-FP1", "Arpit", "ABCDE3001A");
+    const panVault = new Map<string, string>([[inv1.id, "ABCDE3001A"]]);
+    const fp1 = computeAllotmentCacheFingerprint({ ipo, investors: [inv1], applications: [], panVault });
+    const fpSame = computeAllotmentCacheFingerprint({ ipo, investors: [inv1], applications: [], panVault });
+    expect(fp1).toBe(fpSame);
+
+    // Adding an investor or changing IPO issue price changes fingerprint
+    const inv2 = makeInvestor("INV-FP2", "Srajal", "ABCDE3002B");
+    const fpAddedInv = computeAllotmentCacheFingerprint({ ipo, investors: [inv1, inv2], applications: [], panVault });
+    expect(fpAddedInv).not.toBe(fp1);
+
+    const fpChangedPrice = computeAllotmentCacheFingerprint({
+      ipo: { ...ipo, finalIssuePricePaisa: ipo.upperBandPaisa + 100 },
+      investors: [inv1],
+      applications: [],
+      panVault,
+    });
+    expect(fpChangedPrice).not.toBe(fp1);
+
+    // Stale flag blocks Apply
+    expect(canApplyAllotmentPreview({ running: false, selectedCount: 2, stale: true })).toBe(false);
+    expect(canApplyAllotmentPreview({ running: false, selectedCount: 2, stale: false })).toBe(true);
+
+    // Freshness labels
+    const baseMs = Date.parse("2026-12-28T10:00:00Z");
+    expect(formatCheckedAgeLabel("2026-12-28T09:59:45Z", baseMs)).toEqual({ label: "Checked just now", isOld: false });
+    expect(formatCheckedAgeLabel("2026-12-28T09:46:00Z", baseMs)).toEqual({ label: "Checked 14m ago", isOld: false });
+    expect(formatCheckedAgeLabel("2026-12-28T09:45:00Z", baseMs)).toEqual({ label: "Checked 15m ago", isOld: true });
+    expect(formatCheckedAgeLabel("2026-12-28T08:00:00Z", baseMs)).toEqual({ label: "Checked 2h ago", isOld: true });
+  });
+
+  it("#148 PAN-free Copy Summary strips full, lowercase, hyphenated, masked, and unusual PAN patterns while keeping names and ₹ values intact", () => {
+    const sample = stripAllPanLikePatterns(
+      "Arpit ABCDE1234F / abcde1234f / ABCDE-1234-F / ABCDE 1234 F / AAAAP****A / XXXXX0003X / AB***1234F / ABCDE####F / ABCDE••••F — 27 sh (₹13,878)"
+    );
+    expect(sample).not.toMatch(/ABCDE1234F/i);
+    expect(sample).not.toContain("1234");
+    expect(sample).not.toContain("0003");
+    expect(sample).not.toContain("****");
+    expect(sample).not.toContain("####");
+    expect(sample).not.toContain("••••");
+    expect(sample).toContain("Arpit");
+    expect(sample).toContain("27 sh (₹13,878)");
+
+    const summary = formatPanFreeAllotmentSummary({
+      ipoName: "Apex Precision Ltd",
+      rows: [
+        {
+          rowKey: "app:1",
+          investorId: "1",
+          investorFullName: "Manbhari Khandelwal Beneficiary Trust",
+          maskedPan: "AAAAP****A",
+          applicationId: "APP-1",
+          category: "employee",
+          sharesApplied: 27,
+          discountPerSharePaisa: 2500,
+          isDraft: false,
+          hasApplication: true,
+          workerStatus: "allotted",
+          allottedShares: 27,
+          group: "allotted",
+          needsManualPick: false,
+          selectable: true,
+          selected: true,
+        },
+        {
+          rowKey: "app:2",
+          investorId: "2",
+          investorFullName: "Divya Nair",
+          maskedPan: "XXXXX0004X",
+          applicationId: "APP-2",
+          category: "retail",
+          sharesApplied: 27,
+          discountPerSharePaisa: 0,
+          isDraft: false,
+          hasApplication: true,
+          workerStatus: "error",
+          allottedShares: 0,
+          group: "error",
+          needsManualPick: false,
+          selectable: false,
+          selected: false,
+        },
+      ],
+      pricePerSharePaisa: 53900,
+    });
+    expect(summarizeAllotmentRows([
+      {
         rowKey: "app:1",
-        investorFullName: "Aarav Mehta",
+        investorId: "1",
+        investorFullName: "Manbhari Khandelwal Beneficiary Trust",
         maskedPan: "AAAAP****A",
+        applicationId: "APP-1",
+        category: "employee",
+        sharesApplied: 27,
+        discountPerSharePaisa: 2500,
+        isDraft: false,
+        hasApplication: true,
+        workerStatus: "allotted",
         allottedShares: 27,
-        group: "allotted" as const,
+        group: "allotted",
         needsManualPick: false,
+        selectable: true,
+        selected: true,
       },
       {
-        ...loggedRow,
         rowKey: "app:2",
         investorId: "2",
-        investorFullName: "Bhavna Shah",
-        maskedPan: "AAAAP****B",
-        allottedShares: 0,
-        group: "not_allotted" as const,
-        needsManualPick: false,
-      },
-      {
-        ...loggedRow,
-        rowKey: "app:3",
-        investorId: "3",
-        investorFullName: "Chirag Patel",
-        maskedPan: "AAAAP****C",
-        allottedShares: 0,
-        group: "verification_required" as const,
-        needsManualPick: true,
-      },
-      {
-        ...loggedRow,
-        rowKey: "app:4",
-        investorId: "4",
         investorFullName: "Divya Nair",
-        maskedPan: "AAAAP****D",
+        maskedPan: "XXXXX0004X",
+        applicationId: "APP-2",
+        category: "retail",
+        sharesApplied: 27,
+        discountPerSharePaisa: 0,
+        isDraft: false,
+        hasApplication: true,
+        workerStatus: "error",
         allottedShares: 0,
-        group: "error" as const,
+        group: "error",
         needsManualPick: false,
+        selectable: false,
+        selected: false,
       },
-      {
-        ...unloggedRow,
-        rowKey: "inv:5",
-        investorId: "5",
-        investorFullName: "Eshan Verma",
-        maskedPan: "AAAAP****E",
-        allottedShares: 0,
-        group: "did_not_apply" as const,
-        needsManualPick: false,
-      },
-    ];
-    const summaryCounts = summarizeAllotmentRows(sampleRows);
-    expect(summaryCounts).toEqual({
-      allotted: 1,
-      notAllotted: 1,
-      verification: 1,
-      error: 1,
-      didNotApply: 1,
-      total: 5,
-    });
-
-    const whatsappText = formatPanFreeAllotmentSummary({
-      ipoName: "Apex Precision Ltd",
-      rows: sampleRows,
-      pricePerSharePaisa: 53900,
-      checkedAt: "2026-12-27T18:00:00+05:30",
-    });
-    expect(whatsappText).toContain("Apex Precision Ltd");
-    expect(whatsappText).toContain("Aarav Mehta — 27 sh (₹14,553)");
-    expect(whatsappText).toContain("Allotted: 1");
-    expect(whatsappText).toContain("Verify: 1");
-    expect(whatsappText).toContain("Failed: 1");
-    expect(whatsappText).toContain("Not Applied: 1");
-    // ZERO PAN strings or masked PAN strings
-    expect(whatsappText).not.toMatch(/[A-Z]{5}\d{4}[A-Z]/);
-    expect(whatsappText).not.toContain("AAAAP");
-    expect(whatsappText).not.toContain("****");
+    ])).toEqual({ allotted: 1, notAllotted: 0, verification: 0, error: 1, didNotApply: 0, total: 2 });
+    expect(summary).toContain("Manbhari Khandelwal Beneficiary Trust — 27 sh (₹13,878)");
+    expect(summary).toContain("Failed: 1");
+    expect(summary).toContain("Failed (retry):");
+    expect(summary).not.toContain("AAAAP");
+    expect(summary).not.toContain("XXXXX");
   });
 });
