@@ -8,7 +8,8 @@
 // - A normal push always uses the local baseRevision as expectedBaseRevision (CAS is never bypassed).
 
 import { decryptBackup, encryptBackup } from "../engine/backup";
-import type { EngineStateSnapshot } from "../engine/types";
+import type { EngineStateSnapshot, InvestorAccount } from "../engine/types";
+import { panMatchesInvestor } from "../engine/hash";
 import {
   loadLocalEncryptedCache,
   saveLocalEncryptedCache,
@@ -330,4 +331,139 @@ export function outboxFlushLeavesDirty(params: {
   if (!params.cachedChecksumSha256) return false;
   if (!params.flushedChecksumSha256) return true;
   return params.cachedChecksumSha256 !== params.flushedChecksumSha256;
+}
+
+export interface LockWipeTarget {
+  abortActiveRun: () => void;
+  closeChecker: () => void;
+  clearPendingV1Pans: () => void;
+  clearInvestorForm: () => void;
+  clearInvestorPassphraseInput: () => void;
+  clearSyncPassphrase: () => void;
+  clearLocalRestorePassphrase: () => void;
+  clearBackupPassphrase: () => void;
+  clearRestorePassphrase: () => void;
+  clearV1CloudPasscode: () => void;
+  hideRevealedIds: () => void;
+  hasSavedPans: () => boolean;
+  wipeEngineAndPanVault: () => void;
+  engageVaultGate: () => void;
+  setAppLocked: () => void;
+  storage?: Pick<Storage, "getItem">;
+}
+
+/**
+ * Gemini P0-2 + ChatGPT P1:
+ * Single lock/sign-out handler used by the idle timer, both manual lock buttons, and Google
+ * sign-out. Unconditionally aborts any active run and clears every parent-level plaintext PAN,
+ * passphrase, and passcode draft (even when no saved PANs exist). When saved PANs or a
+ * passphrase-protected cache exist, wipes the in-memory engine + panVault and engages .vault-gate.
+ */
+export function performVaultLockOrSignOut(
+  reason: "autolock" | "signout",
+  target: LockWipeTarget
+): boolean {
+  target.abortActiveRun();
+  target.closeChecker();
+  target.clearPendingV1Pans();
+  target.clearInvestorForm();
+  target.clearInvestorPassphraseInput();
+  target.clearSyncPassphrase();
+  target.clearLocalRestorePassphrase();
+  target.clearBackupPassphrase();
+  target.clearRestorePassphrase();
+  target.clearV1CloudPasscode();
+  target.hideRevealedIds();
+
+  if (shouldRequirePassphraseOnLockOrSignOut({ hasSavedPans: target.hasSavedPans(), storage: target.storage })) {
+    target.wipeEngineAndPanVault();
+    target.engageVaultGate();
+    return true;
+  }
+  if (reason === "autolock") {
+    target.setAppLocked();
+  }
+  return false;
+}
+
+/**
+ * Gemini P0-3:
+ * When restoring an encrypted .json backup that contains saved PANs (or while a passphrase-protected
+ * local cache exists or no active sync passphrase is set), promote the valid restorePassphrase into
+ * the active syncPassphrase BEFORE persisting so commitLocalMutation() saves under passphrase encryption.
+ */
+export function resolvePostBackupRestorePassphrase(params: {
+  currentSyncPassphrase: string;
+  restorePassphrase: string;
+  restoredHasSavedPans: boolean;
+  minLength: number;
+  storage?: Pick<Storage, "getItem">;
+}): { nextSyncPassphrase: string; shouldUpdate: boolean } {
+  const restoreValid = params.restorePassphrase.length >= params.minLength;
+  const currentValid = params.currentSyncPassphrase.length >= params.minLength;
+  const needsPassphrase = params.restoredHasSavedPans || isCachePassphraseProtected(params.storage);
+  if (restoreValid && (!currentValid || needsPassphrase)) {
+    return { nextSyncPassphrase: params.restorePassphrase, shouldUpdate: true };
+  }
+  return { nextSyncPassphrase: params.currentSyncPassphrase, shouldUpdate: false };
+}
+
+export interface VerifiedPanPersistenceResult {
+  verified: boolean;
+  reason?: string;
+}
+
+/**
+ * ChatGPT P1 + Gemini P1-1:
+ * Verifies that encrypted local persistence succeeded, reloads the newly written local cache,
+ * decrypts it with the active vault passphrase, and confirms EVERY expected recovered PAN is
+ * present under its exact investor ID and passes panMatchesInvestor().
+ * Plaintext legacy v1 cleanup may ONLY be offered when this returns { verified: true }.
+ */
+export async function verifyEncryptedPanPersistence(params: {
+  persistOk: boolean;
+  expectedPans: Record<string, string>;
+  investors: InvestorAccount[];
+  passphrase: string;
+  storage?: Pick<Storage, "getItem">;
+}): Promise<VerifiedPanPersistenceResult> {
+  if (!params.persistOk) {
+    return { verified: false, reason: "Encrypted local vault save failed." };
+  }
+  const cache = loadLocalEncryptedCache(params.storage);
+  if (!cache) {
+    return { verified: false, reason: "Encrypted local cache could not be reloaded after save." };
+  }
+  if (isLocalDeviceKeyPayload(cache.encryptedPayload)) {
+    return { verified: false, reason: "Local cache is not passphrase-protected." };
+  }
+  let decrypted: EngineStateSnapshot;
+  try {
+    decrypted = await decryptLocalCacheSnapshot(cache, params.passphrase);
+  } catch {
+    return { verified: false, reason: "Reloaded local cache could not be decrypted with the active vault passphrase." };
+  }
+  const savedPans = decrypted.panVault?.pans ?? {};
+  const investorById = new Map(params.investors.map((inv) => [inv.id, inv]));
+  for (const [invId, expectedPan] of Object.entries(params.expectedPans)) {
+    const saved = savedPans[invId];
+    if (!saved || saved.trim().toUpperCase() !== expectedPan.trim().toUpperCase()) {
+      return {
+        verified: false,
+        reason: `Recovered PAN for investor ${invId} was missing or mismatched in the reloaded cache.`,
+      };
+    }
+    const inv = investorById.get(invId);
+    if (!inv) {
+      return { verified: false, reason: `Investor ${invId} not found during read-back verification.` };
+    }
+    const check = panMatchesInvestor(saved, { maskedPan: inv.maskedPan, panHash: inv.panHash });
+    if (!check.ok) {
+      return {
+        verified: false,
+        reason: `Reloaded PAN for investor ${invId} failed identity check: ${check.reason ?? "mismatch"}.`,
+      };
+    }
+  }
+  return { verified: true };
 }

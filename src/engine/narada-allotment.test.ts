@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { decryptBackup, encryptBackup } from "./backup";
 import { validateBackupSnapshot } from "./backup-validator";
@@ -20,6 +22,8 @@ import {
   applyAllotmentPreviewToEngine,
   BIGSHARE_BATCH_GAP_MS,
   buildAllotmentPreviewRows,
+  MAX_RETRY_AFTER_MS,
+  mergeRetryAfterMs,
   resolveManualMultiBidPick,
   RETRY_BACKOFF_MS,
   runAllotmentCheckBatch,
@@ -28,9 +32,12 @@ import {
 import {
   decryptLocalCacheSnapshot,
   isLocalDeviceKeyPayload,
+  performVaultLockOrSignOut,
   persistLocalMutation,
+  resolvePostBackupRestorePassphrase,
   shouldRequirePassphraseOnLockOrSignOut,
   stripPanVaultFromSnapshot,
+  verifyEncryptedPanPersistence,
 } from "../services/localState";
 import { buildCloudVaultDocument, decryptCloudVaultDocument, loadLocalEncryptedCache } from "../services/firebaseSync";
 
@@ -641,7 +648,11 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
       category: "retail", lots: 1, timestamp: "2026-12-19T10:03:00+05:30", submitted: true,
     });
 
-    // Confirm bank block on app2 so we can verify blocked capital stays untouched on not_found
+    // Confirm bank blocks on app1 and app2 so we can verify computePosition() financial amounts
+    engine.appendCapitalEvent({
+      idempotencyKey: "blk-app1", applicationId: app1.id, type: "BLOCK_CONFIRMED",
+      amountPaisa: 1_500_000 as Paisa, bankTransactionDate: "2026-12-19", serverReceivedAt: "2026-12-19T10:04:00+05:30", evidenceReference: "UPI-REF-APP1",
+    });
     engine.appendCapitalEvent({
       idempotencyKey: "blk-app2", applicationId: app2.id, type: "BLOCK_CONFIRMED",
       amountPaisa: 1_500_000 as Paisa, bankTransactionDate: "2026-12-19", serverReceivedAt: "2026-12-19T10:05:00+05:30", evidenceReference: "UPI-REF-APP2",
@@ -716,7 +727,16 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     expect(engine.allotmentChecks.length).toBe(checksBefore);
     expect(engine.capitalEvents.length).toBe(eventsBefore);
 
-    // Gemini #12: later worker_error NEVER overwrites existing registrar_verified allotted status
+    // Gemini P0-1: later worker_error NEVER overwrites existing registrar_verified allotted status
+    // AND computePosition() preserves exact debited/released/blocked amounts and settlement state.
+    const posBeforeErr = engine.computePosition(app1.id, "2026-12-25T15:00:00+05:30");
+    expect(posBeforeErr.expectedDebitPaisa).toBe(1_500_000);
+    expect(posBeforeErr.expectedReleasePaisa).toBe(0);
+    expect(posBeforeErr.confirmedBlockedPaisa).toBe(1_500_000);
+    expect(posBeforeErr.effectiveDebitedPaisa).toBe(1_500_000);
+    expect(posBeforeErr.effectiveReleasedPaisa).toBe(0);
+    expect(posBeforeErr.state).toBe("AUTO_SETTLED_TIMELINE");
+
     engine.recordAllotmentCheck({
       applicationId: app1.id, checkedAt: "2026-12-23T22:00:00+05:30", bankDate: "2026-12-23",
       status: "error_unavailable", allottedShares: 0, provenance: "worker_error",
@@ -726,6 +746,14 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     expect(engine.applications.get(app1.id)!.allottedShares).toBe(150);
     expect(engine.applications.get(app1.id)!.latestCheckStatus).toBe("error_unavailable");
     expect(engine.applications.get(app1.id)!.hasUnresolvedLatestCheck).toBe(true);
+
+    const posAfterErr = engine.computePosition(app1.id, "2026-12-25T15:00:00+05:30");
+    expect(posAfterErr.expectedDebitPaisa).toBe(posBeforeErr.expectedDebitPaisa);
+    expect(posAfterErr.expectedReleasePaisa).toBe(posBeforeErr.expectedReleasePaisa);
+    expect(posAfterErr.effectiveDebitedPaisa).toBe(posBeforeErr.effectiveDebitedPaisa);
+    expect(posAfterErr.effectiveReleasedPaisa).toBe(posBeforeErr.effectiveReleasedPaisa);
+    expect(posAfterErr.confirmedBlockedPaisa).toBe(posBeforeErr.confirmedBlockedPaisa);
+    expect(posAfterErr.state).toBe(posBeforeErr.state);
   });
 
   it("#131 Stale registrarOverride invalidates automatically when IPO identity or registrar changes (ChatGPT Q3)", () => {
@@ -845,5 +873,405 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     expect(Object.keys(res.resultsByInvestorId)).toHaveLength(21);
     expect(progressTotals[progressTotals.length - 1]).toBe(21);
     expect(sleeps).toContain(2500);
+  });
+
+  it("#135 Gemini P0-2 + ChatGPT P1: auto-lock, manual lock, and sign-out wipe unsaved PAN/passphrase drafts and never bypass lockVaultAndWipeMemory()", () => {
+    const runScenario = (reason: "autolock" | "signout", withSavedPans: boolean) => {
+      const storage = makeMemoryStorage();
+      let aborted = false;
+      let checkerIpoId: string | null = "IPO-1";
+      let pendingV1Pans: Record<string, string> = { "INV-1": "ABCDE1234F" };
+      let investorForm: { pan: string } | null = { pan: "ZZZZZ9999Z" };
+      let investorPassphraseInput = "unsaved-pass-input";
+      let syncPassphrase = "active-vault-passphrase";
+      let localRestorePassphrase = "restore-input";
+      let backupPassphrase = "backup-input";
+      let restorePassphrase = "file-restore-input";
+      let v1CloudPasscode = "v1-passcode";
+      let revealIds = true;
+      let engineWiped = false;
+      let vaultGateEngaged = false;
+      let appLocked = false;
+
+      const gated = performVaultLockOrSignOut(reason, {
+        abortActiveRun: () => { aborted = true; },
+        closeChecker: () => { checkerIpoId = null; },
+        clearPendingV1Pans: () => { pendingV1Pans = {}; },
+        clearInvestorForm: () => { investorForm = null; },
+        clearInvestorPassphraseInput: () => { investorPassphraseInput = ""; },
+        clearSyncPassphrase: () => { syncPassphrase = ""; },
+        clearLocalRestorePassphrase: () => { localRestorePassphrase = ""; },
+        clearBackupPassphrase: () => { backupPassphrase = ""; },
+        clearRestorePassphrase: () => { restorePassphrase = ""; },
+        clearV1CloudPasscode: () => { v1CloudPasscode = ""; },
+        hideRevealedIds: () => { revealIds = false; },
+        hasSavedPans: () => withSavedPans,
+        wipeEngineAndPanVault: () => { engineWiped = true; },
+        engageVaultGate: () => { vaultGateEngaged = true; },
+        setAppLocked: () => { appLocked = true; },
+        storage,
+      });
+
+      // Every unsaved PAN / passphrase / passcode draft must be cleared UNCONDITIONALLY
+      expect(aborted).toBe(true);
+      expect(checkerIpoId).toBeNull();
+      expect(pendingV1Pans).toEqual({});
+      expect(investorForm).toBeNull();
+      expect(investorPassphraseInput).toBe("");
+      expect(syncPassphrase).toBe("");
+      expect(localRestorePassphrase).toBe("");
+      expect(backupPassphrase).toBe("");
+      expect(restorePassphrase).toBe("");
+      expect(v1CloudPasscode).toBe("");
+      expect(revealIds).toBe(false);
+
+      if (withSavedPans) {
+        expect(gated).toBe(true);
+        expect(engineWiped).toBe(true);
+        expect(vaultGateEngaged).toBe(true);
+        expect(appLocked).toBe(false);
+      } else {
+        expect(gated).toBe(false);
+        expect(engineWiped).toBe(false);
+        expect(vaultGateEngaged).toBe(false);
+        expect(appLocked).toBe(reason === "autolock");
+      }
+    };
+
+    // Test all combinations: auto-lock / manual-lock (with & without saved PANs) + sign-out (with & without saved PANs)
+    runScenario("autolock", false);
+    runScenario("autolock", true);
+    runScenario("signout", false);
+    runScenario("signout", true);
+
+    // Static regression check on src/App.tsx: zero bare setLocked(true) triggers outside lockVaultAndWipeMemory()
+    const appSource = fs.readFileSync(path.resolve(__dirname, "../App.tsx"), "utf8");
+    const setLockedTrueMatches = appSource.match(/setLocked\(\s*true\s*\)/g) ?? [];
+    expect(setLockedTrueMatches).toHaveLength(1);
+    expect(appSource).toContain('setAppLocked: () => setLocked(true)');
+  });
+
+  it("#136 Gemini P0-3: offline .json backup restore containing panVault commits restorePassphrase before persisting and survives reload", async () => {
+    const sourceEngine = new CapitalLedgerEngine();
+    sourceEngine.addIpo(makeTestIpo());
+    sourceEngine.addInvestor(makeInvestor("INV-1", "Arpit Khandelwal", "ABCDE1234F"));
+    sourceEngine.setInvestorPan("INV-1", "ABCDE1234F");
+
+    const backupPass = "offline-backup-passphrase-2026";
+    const encryptedEnv = await encryptBackup(sourceEngine.exportState(), backupPass, "2026-12-27T18:00:00+05:30");
+    const encryptedJson = JSON.stringify(encryptedEnv);
+
+    // Simulate a fresh/locked browser where currentSyncPassphrase is empty
+    const storage = makeMemoryStorage();
+    const restoredSnapshot = await decryptBackup(encryptedJson, backupPass);
+    const freshEngine = new CapitalLedgerEngine();
+    freshEngine.restoreState(restoredSnapshot);
+    expect(freshEngine.hasSavedPans()).toBe(true);
+
+    const passPlan = resolvePostBackupRestorePassphrase({
+      currentSyncPassphrase: "",
+      restorePassphrase: backupPass,
+      restoredHasSavedPans: freshEngine.hasSavedPans(),
+      minLength: 8,
+      storage,
+    });
+    expect(passPlan.shouldUpdate).toBe(true);
+    expect(passPlan.nextSyncPassphrase).toBe(backupPass);
+
+    const ok = await persistLocalMutation({
+      snapshot: freshEngine.exportState(),
+      passphrase: passPlan.nextSyncPassphrase,
+      deviceKey: false,
+      forbidDeviceKeyFallback: true,
+      baseRevision: 0,
+      deviceId: "dev-fresh",
+      nowIso: "2026-12-27T18:00:00+05:30",
+      storage,
+    });
+    expect(ok).toBe(true);
+
+    // Simulate browser reload: local cache must be passphrase-protected and decrypt back with panVault intact
+    const reloadedCache = loadLocalEncryptedCache(storage);
+    expect(reloadedCache).not.toBeNull();
+    expect(isLocalDeviceKeyPayload(reloadedCache!.encryptedPayload)).toBe(false);
+    const reloadedSnap = await decryptLocalCacheSnapshot(reloadedCache!, backupPass);
+    expect(reloadedSnap.panVault?.pans["INV-1"]).toBe("ABCDE1234F");
+  });
+
+  it("#137 ChatGPT P0 + Gemini P1-2: strict 1:1 records[] matching prevents aggregate, missing, insufficient, or shared-PAN misassignment", () => {
+    const engine = new CapitalLedgerEngine();
+    const ipo = makeTestIpo();
+    engine.addIpo(ipo);
+
+    // Scenario A: 2 different-sized applications (150 and 300 shares) + 1 aggregate record (450 shares)
+    const invAgg = makeInvestor("INV-AGG", "Aggregate Investor", "AAAAA1111A");
+    engine.addInvestor(invAgg);
+    const appAgg1 = engine.createApplication({
+      ipoId: ipo.id, investorId: invAgg.id, dematId: invAgg.defaultDematId, bankId: invAgg.defaultBankId,
+      category: "retail", lots: 1, timestamp: "2026-12-19T10:00:00+05:30", submitted: true,
+    });
+    const appAgg2 = engine.createApplication({
+      ipoId: ipo.id, investorId: invAgg.id, dematId: invAgg.defaultDematId, bankId: invAgg.defaultBankId,
+      category: "shareholder", lots: 2, timestamp: "2026-12-19T10:01:00+05:30", submitted: true,
+    });
+
+    const previewA = buildAllotmentPreviewRows(
+      [{ investor: invAgg, pan: "AAAAA1111A", applications: [appAgg1, appAgg2] }],
+      {
+        [invAgg.id]: {
+          acctId: invAgg.id, status: "allotted", allottedShares: 150, appliedShares: 450,
+          records: [{ appliedShares: 450, allottedShares: 150 }],
+        },
+      }
+    );
+    expect(previewA).toHaveLength(2);
+    for (const row of previewA) {
+      expect(row.group).toBe("verification_required");
+      expect(row.needsManualPick).toBe(true);
+      expect(row.selectable).toBe(false);
+      expect(row.selected).toBe(false);
+    }
+
+    // Scenario B: 2 identical-sized applications (150 and 150) + ONLY 1 matching record -> never broadcast 1 record to 2 apps
+    const invShort = makeInvestor("INV-SHORT", "Same Size One Record", "BBBBB2222B");
+    engine.addInvestor(invShort);
+    const appS1 = engine.createApplication({
+      ipoId: ipo.id, investorId: invShort.id, dematId: invShort.defaultDematId, bankId: invShort.defaultBankId,
+      category: "retail", lots: 1, timestamp: "2026-12-19T10:02:00+05:30", submitted: true,
+    });
+    const appS2 = engine.createApplication({
+      ipoId: ipo.id, investorId: invShort.id, dematId: invShort.defaultDematId, bankId: invShort.defaultBankId,
+      category: "shareholder", lots: 1, timestamp: "2026-12-19T10:03:00+05:30", submitted: true,
+    });
+
+    const previewB = buildAllotmentPreviewRows(
+      [{ investor: invShort, pan: "BBBBB2222B", applications: [appS1, appS2] }],
+      {
+        [invShort.id]: {
+          acctId: invShort.id, status: "allotted", allottedShares: 150, appliedShares: 150,
+          records: [{ appliedShares: 150, allottedShares: 150 }],
+        },
+      }
+    );
+    expect(previewB).toHaveLength(2);
+    for (const row of previewB) {
+      expect(row.group).toBe("verification_required");
+      expect(row.needsManualPick).toBe(true);
+      expect(row.selectable).toBe(false);
+    }
+
+    // Scenario C: 2 identical-sized applications + 2 matching records with identical outcome -> clean 1:1 auto-match
+    const previewC = buildAllotmentPreviewRows(
+      [{ investor: invShort, pan: "BBBBB2222B", applications: [appS1, appS2] }],
+      {
+        [invShort.id]: {
+          acctId: invShort.id, status: "allotted", allottedShares: 150, appliedShares: 150,
+          records: [
+            { appliedShares: 150, allottedShares: 150 },
+            { appliedShares: 150, allottedShares: 150 },
+          ],
+        },
+      }
+    );
+    expect(previewC).toHaveLength(2);
+    for (const row of previewC) {
+      expect(row.group).toBe("allotted");
+      expect(row.allottedShares).toBe(150);
+      expect(row.needsManualPick).toBe(false);
+      expect(row.selectable).toBe(true);
+    }
+
+    // Scenario D: Multiple applications when records[] is absent -> verification_required
+    const previewD = buildAllotmentPreviewRows(
+      [{ investor: invShort, pan: "BBBBB2222B", applications: [appS1, appS2] }],
+      {
+        [invShort.id]: {
+          acctId: invShort.id, status: "allotted", allottedShares: 150, appliedShares: 150,
+        },
+      }
+    );
+    expect(previewD).toHaveLength(2);
+    for (const row of previewD) {
+      expect(row.group).toBe("verification_required");
+      expect(row.needsManualPick).toBe(true);
+      expect(row.selectable).toBe(false);
+    }
+
+    // Scenario E: Shared PAN across 2 investors / 2 Demats (150 sh allotted + 300 sh not allotted)
+    const invDemat1 = makeInvestor("INV-D1", "Arpit Demat 1", "CCCCC3333C");
+    const invDemat2 = makeInvestor("INV-D2", "Arpit Demat 2", "CCCCC3333C");
+    engine.addInvestor(invDemat1);
+    engine.addInvestor(invDemat2);
+    const appD1 = engine.createApplication({
+      ipoId: ipo.id, investorId: invDemat1.id, dematId: invDemat1.defaultDematId, bankId: invDemat1.defaultBankId,
+      category: "retail", lots: 1, timestamp: "2026-12-19T10:04:00+05:30", submitted: true,
+    });
+    const appD2 = engine.createApplication({
+      ipoId: ipo.id, investorId: invDemat2.id, dematId: invDemat2.defaultDematId, bankId: invDemat2.defaultBankId,
+      category: "shareholder", lots: 2, timestamp: "2026-12-19T10:05:00+05:30", submitted: true,
+    });
+    const sharedItem: WorkerCheckItem = {
+      acctId: invDemat1.id, status: "allotted", allottedShares: 150, appliedShares: 150,
+      records: [
+        { appliedShares: 150, allottedShares: 150 },
+        { appliedShares: 300, allottedShares: 0 },
+      ],
+    };
+    const previewE = buildAllotmentPreviewRows(
+      [
+        { investor: invDemat1, pan: "CCCCC3333C", applications: [appD1] },
+        { investor: invDemat2, pan: "CCCCC3333C", applications: [appD2] },
+      ],
+      {
+        [invDemat1.id]: sharedItem,
+        [invDemat2.id]: { ...sharedItem, acctId: invDemat2.id },
+      }
+    );
+    const rowD1 = previewE.find((r) => r.applicationId === appD1.id)!;
+    const rowD2 = previewE.find((r) => r.applicationId === appD2.id)!;
+    expect(rowD1.group).toBe("allotted");
+    expect(rowD1.allottedShares).toBe(150);
+    expect(rowD2.group).toBe("not_allotted");
+    expect(rowD2.allottedShares).toBe(0);
+
+    // Scenario F: Single application (300 sh) with mismatched registrar record (150 sh) -> verification_required
+    const invMismatch = makeInvestor("INV-MIS", "Mismatch Investor", "DDDDD4444D");
+    engine.addInvestor(invMismatch);
+    const appMis = engine.createApplication({
+      ipoId: ipo.id, investorId: invMismatch.id, dematId: invMismatch.defaultDematId, bankId: invMismatch.defaultBankId,
+      category: "shareholder", lots: 2, timestamp: "2026-12-19T10:06:00+05:30", submitted: true,
+    });
+    const previewF = buildAllotmentPreviewRows(
+      [{ investor: invMismatch, pan: "DDDDD4444D", applications: [appMis] }],
+      {
+        [invMismatch.id]: {
+          acctId: invMismatch.id, status: "allotted", allottedShares: 150, appliedShares: 150,
+          records: [{ appliedShares: 150, allottedShares: 150 }],
+        },
+      }
+    );
+    expect(previewF[0]!.group).toBe("verification_required");
+    expect(previewF[0]!.needsManualPick).toBe(true);
+    expect(previewF[0]!.selectable).toBe(false);
+  });
+
+  it("#138 ChatGPT P1 + Gemini P1-1: plaintext v1 cleanup is blocked unless encrypted read-back verifies every recovered PAN", async () => {
+    const engine = new CapitalLedgerEngine();
+    const inv1 = makeInvestor("INV-1", "Arpit", "ABCDE1234F");
+    const inv2 = makeInvestor("INV-2", "Srajal", "PQRST6789K");
+    engine.addInvestor(inv1);
+    engine.addInvestor(inv2);
+    engine.setInvestorPan("INV-1", "ABCDE1234F");
+    engine.setInvestorPan("INV-2", "PQRST6789K");
+
+    const storage = makeMemoryStorage();
+    const pass = "verify-readback-pass-2026";
+    const expectedPans = { "INV-1": "ABCDE1234F", "INV-2": "PQRST6789K" };
+    const investors = [inv1, inv2];
+
+    // 1. Storage write failure (persistOk === false) -> blocked
+    const failWrite = await verifyEncryptedPanPersistence({
+      persistOk: false, expectedPans, investors, passphrase: pass, storage,
+    });
+    expect(failWrite.verified).toBe(false);
+
+    // 2. Persist only INV-1 (incomplete read-back missing INV-2) -> blocked
+    const partialEngine = new CapitalLedgerEngine();
+    partialEngine.addInvestor(inv1);
+    partialEngine.addInvestor(inv2);
+    partialEngine.setInvestorPan("INV-1", "ABCDE1234F");
+    await persistLocalMutation({
+      snapshot: partialEngine.exportState(), passphrase: pass, deviceKey: false,
+      baseRevision: 0, deviceId: "dev-1", nowIso: "2026-12-27T18:10:00+05:30", storage,
+    });
+    const failIncomplete = await verifyEncryptedPanPersistence({
+      persistOk: true, expectedPans, investors, passphrase: pass, storage,
+    });
+    expect(failIncomplete.verified).toBe(false);
+
+    // 3. Persist full engine, but wrong passphrase during read-back -> blocked
+    await persistLocalMutation({
+      snapshot: engine.exportState(), passphrase: pass, deviceKey: false,
+      baseRevision: 0, deviceId: "dev-1", nowIso: "2026-12-27T18:11:00+05:30", storage,
+    });
+    const failWrongPass = await verifyEncryptedPanPersistence({
+      persistOk: true, expectedPans, investors, passphrase: "wrong-passphrase-1234", storage,
+    });
+    expect(failWrongPass.verified).toBe(false);
+
+    // 4. Valid passphrase-encrypted save where every recovered PAN matches its investor -> verified!
+    const okVerify = await verifyEncryptedPanPersistence({
+      persistOk: true, expectedPans, investors, passphrase: pass, storage,
+    });
+    expect(okVerify.verified).toBe(true);
+  });
+
+  it("#139 ChatGPT P2 + Gemini Polish: Retry-After retains maximum across batches and caps at 30 seconds", async () => {
+    expect(mergeRetryAfterMs(undefined, 8000)).toBe(8000);
+    expect(mergeRetryAfterMs(8000, 2000)).toBe(8000);
+    expect(mergeRetryAfterMs(8000, 120_000)).toBe(MAX_RETRY_AFTER_MS);
+    expect(MAX_RETRY_AFTER_MS).toBe(30_000);
+
+    // Multi-batch rate-limit test: Batch 1 returns Retry-After 8s, Batch 2 returns Retry-After 2s -> retry sleeps 8000ms
+    const targets: CheckerInvestorTarget[] = [];
+    for (let i = 1; i <= 10; i++) {
+      const pan = makePan(50 + i);
+      targets.push({ investor: makeInvestor(`INV-R${i}`, `Rate ${i}`, pan), pan, applications: [] });
+    }
+    const sleeps1: number[] = [];
+    let callIdx = 0;
+    await runAllotmentCheckBatch({
+      registrar: "kfintech",
+      companyId: "C-RL",
+      companyName: "Rate Limit IPO",
+      targets,
+      firebaseIdToken: "tok",
+      signal: new AbortController().signal,
+      sleepFn: async (ms) => { sleeps1.push(ms); },
+      callWorkerFn: async (payload) => {
+        callIdx++;
+        if (callIdx === 1) throw new WorkerHttpError("Rate limited batch 1", 429, 8000);
+        if (callIdx === 2) throw new WorkerHttpError("Rate limited batch 2", 429, 2000);
+        return {
+          registrar: "kfintech",
+          matchedCompany: { id: "C-RL", name: "Rate Limit IPO" },
+          availableCompanies: [],
+          results: payload.items.map((it) => ({
+            acctId: it.acctId, status: "not_found" as const, allottedShares: 0, appliedShares: 0,
+          })),
+        };
+      },
+    });
+    expect(sleeps1).toContain(8000);
+    expect(sleeps1).not.toContain(2000);
+
+    // Extreme Retry-After (120s) is capped at 30_000ms
+    const sleeps2: number[] = [];
+    let firstExtreme = true;
+    await runAllotmentCheckBatch({
+      registrar: "kfintech",
+      companyId: "C-CAP",
+      companyName: "Cap IPO",
+      targets: targets.slice(0, 3),
+      firebaseIdToken: "tok",
+      signal: new AbortController().signal,
+      sleepFn: async (ms) => { sleeps2.push(ms); },
+      callWorkerFn: async (payload) => {
+        if (firstExtreme) {
+          firstExtreme = false;
+          throw new WorkerHttpError("Extreme retry-after", 429, 120_000);
+        }
+        return {
+          registrar: "kfintech",
+          matchedCompany: { id: "C-CAP", name: "Cap IPO" },
+          availableCompanies: [],
+          results: payload.items.map((it) => ({
+            acctId: it.acctId, status: "not_found" as const, allottedShares: 0, appliedShares: 0,
+          })),
+        };
+      },
+    });
+    expect(sleeps2).toContain(30_000);
+    expect(sleeps2).not.toContain(120_000);
   });
 });

@@ -30,6 +30,7 @@ import {
   recoverV1PansForInvestors,
   V1_BACKUP_PRESERVE_KEY,
   V1_LOCALSTORAGE_KEY,
+  type V1Account,
   type V1Database,
 } from "./engine/migrate";
 import { computePanHash, isValidPan, maskPan, normalizePan } from "./engine/hash";
@@ -71,7 +72,9 @@ import {
   canRunAutomaticFeedRefresh,
   isVaultLockedForEdits,
   isCachePassphraseProtected,
-  shouldRequirePassphraseOnLockOrSignOut,
+  performVaultLockOrSignOut,
+  resolvePostBackupRestorePassphrase,
+  verifyEncryptedPanPersistence,
   outboxFlushLeavesDirty,
 } from "./services/localState";
 import { readV1CloudDatabase, V1_CLOUD_BACKUP_PRESERVE_KEY } from "./services/v1CloudImport";
@@ -206,7 +209,7 @@ export default function App({ clock }: AppProps = {}) {
    * (vault passphrase when unlocked, otherwise this device's local vault key) so a reload
    * never loses edits. baseRevision (last cloud-confirmed revision) is never advanced here.
    */
-  const commitLocalMutation = () => {
+  const commitLocalMutation = (): Promise<boolean> => {
     // Pass 4 (ChatGPT P0): never replace the saved local vault while the startup restore is still
     // pending or a passphrase-locked local vault is waiting to be unlocked.
     if (
@@ -220,7 +223,7 @@ export default function App({ clock }: AppProps = {}) {
       setLocalPersistWarning(
         "Saved data on this device has not been restored yet. Restore it (enter the vault passphrase) before making changes, so the saved copy is not overwritten."
       );
-      return;
+      return Promise.resolve(false);
     }
     engine.syncTimelineEstimates(nowIso());
     setTick((t) => t + 1);
@@ -234,18 +237,18 @@ export default function App({ clock }: AppProps = {}) {
       setLocalPersistWarning(
         "Vault passphrase required to save changes while encrypted PANs are stored. Unlock with your vault passphrase first."
       );
-      return;
+      return Promise.resolve(false);
     }
     const key = usePass ? pass : getOrCreateLocalVaultKey();
     if (!key) {
       setLocalPersistWarning(
         "Browser storage is unavailable, so edits cannot be saved on this device. Export an encrypted backup before closing."
       );
-      return;
+      return Promise.resolve(false);
     }
     const baseRevision = localBaseRevisionRef.current;
     const stamp = nowIso();
-    persistChainRef.current = persistChainRef.current
+    const resultPromise: Promise<boolean> = persistChainRef.current
       .then(async () => {
         const ok = await persistLocalMutation({
           snapshot,
@@ -259,10 +262,14 @@ export default function App({ clock }: AppProps = {}) {
         setLocalPersistWarning(
           ok ? null : "Local encrypted save failed (browser storage full or unavailable). Export an encrypted backup now."
         );
+        return ok;
       })
       .catch(() => {
         setLocalPersistWarning("Local encrypted save failed. Export an encrypted backup now.");
+        return false;
       });
+    persistChainRef.current = resultPromise.then(() => undefined);
+    return resultPromise;
   };
 
   /**
@@ -662,9 +669,23 @@ export default function App({ clock }: AppProps = {}) {
         localRestoreStateRef.current = "done";
         setLocalRestoreTick((t) => t + 1);
       }
+      // Gemini P0-3: when restoring an encrypted backup containing panVault (or on a fresh/locked
+      // device), promote the valid restorePassphrase into syncPassphrase BEFORE persisting so
+      // commitLocalMutation() saves under passphrase encryption instead of aborting.
+      const passPlan = resolvePostBackupRestorePassphrase({
+        currentSyncPassphrase: syncPassphraseRef.current,
+        restorePassphrase,
+        restoredHasSavedPans: engine.hasSavedPans(),
+        minLength: MIN_PASSPHRASE_LENGTH,
+      });
+      if (passPlan.shouldUpdate) {
+        setSyncPassphrase(passPlan.nextSyncPassphrase);
+        syncPassphraseRef.current = passPlan.nextSyncPassphrase;
+      }
+      setRestorePassphrase("");
       // Gemini cleanup: a valid backup restore replaces local state, so drop any stale offline queue item.
       clearOfflineOutbox();
-      commitLocalMutation();
+      void commitLocalMutation();
       setBackupStatus(
         `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
       );
@@ -978,27 +999,41 @@ export default function App({ clock }: AppProps = {}) {
    * saved PANs or a passphrase-protected local cache exist, wipes in-memory engine state and
    * engages the blocking .vault-gate so unlocking cryptographically re-decrypts from disk.
    */
-  const lockVaultAndWipeMemory = (reason: "autolock" | "signout") => {
-    if (allotmentAbortRef.current) {
-      allotmentAbortRef.current.abort();
-      allotmentAbortRef.current = null;
-    }
-    setCheckerIpoId(null);
-    setPendingV1Pans({});
-    if (shouldRequirePassphraseOnLockOrSignOut({ hasSavedPans: engine.hasSavedPans() })) {
-      engine.clearPanVault();
-      engine.restoreState(new CapitalLedgerEngine().exportState());
-      setSyncPassphrase("");
-      syncPassphraseRef.current = "";
-      setLocalRestoreNeeded(true);
-      setTick((t) => t + 1);
-      return true;
-    }
-    if (reason === "autolock") {
-      setLocked(true);
-    }
-    return false;
-  };
+  const lockVaultAndWipeMemory = (reason: "autolock" | "signout") =>
+    performVaultLockOrSignOut(reason, {
+      abortActiveRun: () => {
+        if (allotmentAbortRef.current) {
+          allotmentAbortRef.current.abort();
+          allotmentAbortRef.current = null;
+        }
+      },
+      closeChecker: () => setCheckerIpoId(null),
+      clearPendingV1Pans: () => setPendingV1Pans({}),
+      clearInvestorForm: () => {
+        setInvestorForm(null);
+        setInvestorFormError(null);
+      },
+      clearInvestorPassphraseInput: () => setInvestorPassphraseInput(""),
+      clearSyncPassphrase: () => {
+        setSyncPassphrase("");
+        syncPassphraseRef.current = "";
+      },
+      clearLocalRestorePassphrase: () => setLocalRestorePassphrase(""),
+      clearBackupPassphrase: () => setBackupPassphrase(""),
+      clearRestorePassphrase: () => setRestorePassphrase(""),
+      clearV1CloudPasscode: () => setV1CloudPasscode(""),
+      hideRevealedIds: () => setRevealIds(false),
+      hasSavedPans: () => engine.hasSavedPans(),
+      wipeEngineAndPanVault: () => {
+        engine.clearPanVault();
+        engine.restoreState(new CapitalLedgerEngine().exportState());
+      },
+      engageVaultGate: () => {
+        setLocalRestoreNeeded(true);
+        setTick((t) => t + 1);
+      },
+      setAppLocked: () => setLocked(true),
+    });
 
   const handleGoogleSignOut = async () => {
     try {
@@ -3014,7 +3049,7 @@ export default function App({ clock }: AppProps = {}) {
               style={{ width: "100%", marginTop: 10 }}
               onClick={() => {
                 setAccountDrawerOpen(false);
-                setLocked(true);
+                lockVaultAndWipeMemory("autolock");
               }}
             >
               <Lock size={13} /> Lock App Now
@@ -3502,14 +3537,33 @@ export default function App({ clock }: AppProps = {}) {
       throw new Error(`Set a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) before recovering PANs.`);
     }
 
-    const sources: Array<{ label: string; db: Partial<V1Database>; localKey?: string }> = [];
+    const localKeyAccounts = new Map<string, V1Account[]>();
+    const seenRawLocal = new Set<string>();
+    const mergedAccounts: V1Account[] = [];
+    const seenAccountKeys = new Set<string>();
+
+    const pushUniqueAccounts = (accounts: V1Account[]) => {
+      for (const acc of accounts) {
+        const panCandidate = (acc.panFull || acc.pan || "").trim().toUpperCase();
+        const dedupKey = `${acc.id ?? ""}|${(acc.name ?? "").trim().toUpperCase()}|${panCandidate}`;
+        if (seenAccountKeys.has(dedupKey)) continue;
+        seenAccountKeys.add(dedupKey);
+        mergedAccounts.push(acc);
+      }
+    };
+
     for (const key of [V1_LOCALSTORAGE_KEY, V1_BACKUP_PRESERVE_KEY]) {
       try {
         const raw = localStorage.getItem(key);
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<V1Database>;
           if (Array.isArray(parsed?.accounts) && parsed.accounts.length > 0) {
-            sources.push({ label: key, db: parsed, localKey: key });
+            localKeyAccounts.set(key, parsed.accounts);
+            // Deduplicate identical local copies (e.g. post-migration backup mirror)
+            if (!seenRawLocal.has(raw)) {
+              seenRawLocal.add(raw);
+              pushUniqueAccounts(parsed.accounts);
+            }
           }
         }
       } catch {
@@ -3517,60 +3571,72 @@ export default function App({ clock }: AppProps = {}) {
       }
     }
 
+    let cloudLockedAccounts = 0;
+    let cloudEncryptedAccounts = 0;
+    const effectiveV1Passcode = v1PasscodeOverride || v1CloudPasscode || undefined;
     if (authUser) {
       try {
-        const cloudRes = await readV1CloudDatabase(authUser.uid, v1PasscodeOverride || v1CloudPasscode || undefined);
+        const cloudRes = await readV1CloudDatabase(authUser.uid, effectiveV1Passcode);
+        cloudLockedAccounts = cloudRes.lockedAccounts;
+        cloudEncryptedAccounts = cloudRes.encryptedAccounts;
         if (cloudRes.db.accounts.length > 0) {
-          sources.push({ label: "v1 cloud", db: cloudRes.db });
+          pushUniqueAccounts(cloudRes.db.accounts);
         }
       } catch (err: unknown) {
-        if (sources.length === 0) {
-          throw err instanceof Error ? err : new Error("Failed to read legacy v1 cloud accounts.");
+        // ChatGPT P1 + Gemini P1-1: never swallow wrong v1 cloud passcode errors when a passcode
+        // was explicitly supplied or when no local accounts exist.
+        const errObj = err instanceof Error ? err : new Error("Failed to read legacy v1 cloud accounts.");
+        if (effectiveV1Passcode || mergedAccounts.length === 0 || /passcode/i.test(errObj.message)) {
+          throw errObj;
         }
       }
     }
 
-    if (sources.length === 0) {
+    if (mergedAccounts.length === 0) {
       return "No v1 local or cloud accounts found to recover PANs from.";
     }
 
     const existingPans = Object.fromEntries(engine.panVault.entries());
     const investorsList = [...engine.investors.values()];
-    let totalRecovered = 0;
-    let totalAlready = 0;
-    let totalMissing = 0;
-    let totalInvalid = 0;
-    let totalAmbiguous = 0;
-    const localKeysWithPans = new Set<string>();
+    const report = recoverV1PansForInvestors({ accounts: mergedAccounts }, investorsList, existingPans);
+    const recoveredPans: Record<string, string> = {};
+    for (const [invId, pan] of Object.entries(report.matched)) {
+      engine.setInvestorPan(invId, pan);
+      recoveredPans[invId] = pan;
+    }
 
-    for (const src of sources) {
-      const report = recoverV1PansForInvestors(src.db, investorsList, existingPans);
-      for (const [invId, pan] of Object.entries(report.matched)) {
-        engine.setInvestorPan(invId, pan);
-        existingPans[invId] = pan;
-        if (src.localKey) localKeysWithPans.add(src.localKey);
+    const localKeysWithPans = new Set<string>();
+    if (report.summary.recovered > 0) {
+      const recoveredSet = new Set(Object.values(recoveredPans).map((p) => p.toUpperCase()));
+      for (const [key, accounts] of localKeyAccounts.entries()) {
+        if (accounts.some((a) => recoveredSet.has((a.panFull || a.pan || "").trim().toUpperCase()))) {
+          localKeysWithPans.add(key);
+        }
       }
-      totalRecovered += report.summary.recovered;
-      totalAlready += report.summary.alreadyPresent;
-      totalMissing += report.summary.missing;
-      totalInvalid += report.summary.invalid;
-      totalAmbiguous += report.summary.unmatchedOrAmbiguous;
     }
 
     let cleanupNote = "";
-    if (totalRecovered > 0) {
-      commitLocalMutation();
-      await persistChainRef.current;
-      // Verify encrypted persistence succeeded before offering plaintext local v1 removal
-      const cache = loadLocalEncryptedCache();
-      const verifiedEncrypted = Boolean(cache && isCachePassphraseProtected() && !localPersistWarning);
-      if (verifiedEncrypted && localKeysWithPans.size > 0) {
+    if (report.summary.recovered > 0) {
+      const persistOk = await commitLocalMutation();
+      // ChatGPT P1 + Gemini P1-1: explicitly verify persistence return value, reload the saved
+      // encrypted cache, decrypt with active passphrase, and confirm every recovered PAN matches
+      // its investor via panMatchesInvestor() before offering plaintext local v1 deletion.
+      const verification = await verifyEncryptedPanPersistence({
+        persistOk,
+        expectedPans: recoveredPans,
+        investors: investorsList,
+        passphrase: syncPassphraseRef.current,
+      });
+
+      if (!verification.verified) {
+        cleanupNote = ` Warning: encrypted read-back verification failed (${verification.reason ?? "unknown error"}); legacy plaintext v1 copy was preserved.`;
+      } else if (localKeysWithPans.size > 0) {
         let removedAny = false;
         let remainAny = false;
         for (const k of localKeysWithPans) {
           if (k === V1_LOCALSTORAGE_KEY && typeof window !== "undefined") {
             const ok = window.confirm(
-              `Encrypted vault save verified for ${totalRecovered} PAN(s). Remove the legacy plaintext "${k}" copy from this browser now?`
+              `Encrypted vault save verified for ${report.summary.recovered} PAN(s). Remove the legacy plaintext "${k}" copy from this browser now?`
             );
             if (ok) {
               try {
@@ -3594,7 +3660,11 @@ export default function App({ clock }: AppProps = {}) {
       }
     }
 
-    const summary = `PAN recovery: ${totalRecovered} recovered, ${totalAlready} already saved, ${totalMissing} missing, ${totalInvalid} invalid, ${totalAmbiguous} unmatched/ambiguous.${cleanupNote}`;
+    const lockedNote =
+      cloudLockedAccounts > 0
+        ? ` ${cloudLockedAccounts} of ${cloudEncryptedAccounts} legacy v1 cloud account(s) remained locked (enter your v1 sync passcode to unlock them).`
+        : "";
+    const summary = `PAN recovery: ${report.summary.recovered} recovered, ${report.summary.alreadyPresent} already saved, ${report.summary.missing} missing, ${report.summary.invalid} invalid, ${report.summary.unmatchedOrAmbiguous} unmatched/ambiguous.${lockedNote}${cleanupNote}`;
     setBackupStatus(summary);
     return summary;
   };
@@ -3919,7 +3989,7 @@ export default function App({ clock }: AppProps = {}) {
         <button className="nav-btn" onClick={() => setAccountDrawerOpen(true)}>
           <Cloud size={16} color="#64748B" /> Backup &amp; Lock
         </button>
-        <button className="nav-btn" onClick={() => setLocked(true)}>
+        <button className="nav-btn" onClick={() => lockVaultAndWipeMemory("autolock")}>
           <ShieldCheck size={16} /> Auto-lock (5m)
         </button>
       </aside>

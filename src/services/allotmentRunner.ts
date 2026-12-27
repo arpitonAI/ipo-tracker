@@ -26,6 +26,18 @@ export const BATCH_SIZE_BY_REGISTRAR: Record<SupportedRegistrar, number> = {
 
 export const BIGSHARE_BATCH_GAP_MS = 800;
 export const RETRY_BACKOFF_MS = [1500, 4000] as const;
+export const MAX_RETRY_AFTER_MS = 30_000;
+
+/**
+ * ChatGPT P2 + Gemini Polish:
+ * Retains the maximum Retry-After across batches in a pass, capped at 30 seconds so a shorter
+ * later header never overwrites a longer one and an extreme upstream header never stalls the UI.
+ */
+export function mergeRetryAfterMs(currentMax: number | undefined, nextMs: number | undefined): number | undefined {
+  if (nextMs === undefined || !Number.isFinite(nextMs) || nextMs <= 0) return currentMax;
+  const clamped = Math.min(MAX_RETRY_AFTER_MS, Math.max(0, nextMs));
+  return currentMax === undefined ? clamped : Math.max(currentMax, clamped);
+}
 export const MAX_RETRIES = 2;
 
 export type CheckerScope = "all" | "applied";
@@ -273,7 +285,7 @@ export async function runAllotmentCheckBatch(
   };
 
   // Initial pass: sequential batches
-  let lastRetryAfterMs: number | undefined;
+  let maxRetryAfterMs: number | undefined;
   for (let i = 0; i < uniqueEntries.length; i += batchSize) {
     if (params.signal.aborted) break;
     if (i > 0 && gapMs > 0) {
@@ -281,7 +293,7 @@ export async function runAllotmentCheckBatch(
       if (params.signal.aborted) break;
     }
     const { retryAfterMs } = await runChunk(uniqueEntries.slice(i, i + batchSize), false);
-    if (retryAfterMs !== undefined) lastRetryAfterMs = retryAfterMs;
+    maxRetryAfterMs = mergeRetryAfterMs(maxRetryAfterMs, retryAfterMs);
   }
 
   // Up to MAX_RETRIES automatic retries for retryable rate_limited / transient error items
@@ -295,8 +307,8 @@ export async function runAllotmentCheckBatch(
     });
     if (retryable.length === 0) break;
 
-    const backoff = Math.max(RETRY_BACKOFF_MS[attempt] ?? 4000, lastRetryAfterMs ?? 0);
-    lastRetryAfterMs = undefined;
+    const backoff = Math.min(MAX_RETRY_AFTER_MS, Math.max(RETRY_BACKOFF_MS[attempt] ?? 4000, maxRetryAfterMs ?? 0));
+    maxRetryAfterMs = undefined;
     await sleep(backoff, params.signal);
     if (params.signal.aborted) break;
 
@@ -307,7 +319,7 @@ export async function runAllotmentCheckBatch(
         if (params.signal.aborted) break;
       }
       const { retryAfterMs } = await runChunk(retryable.slice(i, i + batchSize), true);
-      if (retryAfterMs !== undefined) lastRetryAfterMs = retryAfterMs;
+      maxRetryAfterMs = mergeRetryAfterMs(maxRetryAfterMs, retryAfterMs);
     }
   }
 
@@ -368,6 +380,68 @@ export function buildAllotmentPreviewRows(
 ): AllotmentPreviewRow[] {
   const rows: AllotmentPreviewRow[] = [];
 
+  const pushVerificationRequired = (
+    target: CheckerInvestorTarget,
+    app: ApplicationRecord,
+    item: WorkerCheckItem,
+    candidateRecords: WorkerAllotmentRecord[]
+  ) => {
+    rows.push({
+      rowKey: `app:${app.id}`,
+      investorId: target.investor.id,
+      investorFullName: target.investor.fullName,
+      maskedPan: target.investor.maskedPan,
+      applicationId: app.id,
+      category: app.category,
+      sharesApplied: app.snapshot.sharesApplied,
+      isDraft: !app.submitted,
+      hasApplication: true,
+      workerStatus: item.status,
+      allottedShares: 0,
+      group: "verification_required",
+      needsManualPick: true,
+      candidateRecords,
+      selectable: false,
+      selected: false,
+    });
+  };
+
+  const pushMatchedRecord = (
+    target: CheckerInvestorTarget,
+    app: ApplicationRecord,
+    recStatus: "allotted" | "not_allotted",
+    allottedShares: number
+  ) => {
+    const mapped = mapWorkerAllotmentResult(recStatus, allottedShares, app.snapshot.sharesApplied);
+    const prot = classifyAppProtection(app, mapped);
+    rows.push({
+      rowKey: `app:${app.id}`,
+      investorId: target.investor.id,
+      investorFullName: target.investor.fullName,
+      maskedPan: target.investor.maskedPan,
+      applicationId: app.id,
+      category: app.category,
+      sharesApplied: app.snapshot.sharesApplied,
+      isDraft: !app.submitted,
+      hasApplication: true,
+      workerStatus: recStatus,
+      allottedShares: mapped.allottedShares,
+      group: groupForMapped(mapped),
+      mapped,
+      needsManualPick: false,
+      protectedReason: prot.protectedReason,
+      selectable: prot.selectable,
+      selected: prot.selected,
+    });
+  };
+
+  // Group application-bearing targets by normalized PAN so shared PANs across two Demats/investors
+  // are matched 1:1 against the same registrar records[] without double-assigning a single record.
+  const panGroups = new Map<
+    string,
+    Array<{ target: CheckerInvestorTarget; app: ApplicationRecord; item: WorkerCheckItem }>
+  >();
+
   for (const target of targets) {
     const item = resultsByInvestorId[target.investor.id];
     if (!item) continue;
@@ -398,36 +472,7 @@ export function buildAllotmentPreviewRows(
       continue;
     }
 
-    // Case 2: Single application for this investor in this IPO
-    if (target.applications.length === 1) {
-      const app = target.applications[0]!;
-      const mapped = mapWorkerAllotmentResult(item.status, item.allottedShares, app.snapshot.sharesApplied);
-      const prot = classifyAppProtection(app, mapped);
-      rows.push({
-        rowKey: `app:${app.id}`,
-        investorId: target.investor.id,
-        investorFullName: target.investor.fullName,
-        maskedPan: target.investor.maskedPan,
-        applicationId: app.id,
-        category: app.category,
-        sharesApplied: app.snapshot.sharesApplied,
-        isDraft: !app.submitted,
-        hasApplication: true,
-        workerStatus: item.status,
-        allottedShares: mapped.allottedShares,
-        error: item.error,
-        group: groupForMapped(mapped),
-        mapped,
-        needsManualPick: false,
-        protectedReason: prot.protectedReason,
-        selectable: prot.selectable,
-        selected: prot.selected,
-      });
-      continue;
-    }
-
-    // Case 3: Multiple applications for the same investor in this IPO
-    // If Worker returned not_found / error / rate_limited, apply uniformly (never auto-applied)
+    // Non-authoritative Worker status (not_found / error / rate_limited) applies uniformly (never auto-applied)
     if (item.status === "not_found" || item.status === "error" || item.status === "rate_limited") {
       for (const app of target.applications) {
         const mapped = mapWorkerAllotmentResult(item.status, 0, app.snapshot.sharesApplied);
@@ -454,122 +499,96 @@ export function buildAllotmentPreviewRows(
       continue;
     }
 
-    // Group applications by appliedShares to match against item.records[]
-    const records: WorkerAllotmentRecord[] =
-      item.records && item.records.length > 0
-        ? item.records
-        : [{ appliedShares: item.appliedShares, allottedShares: item.allottedShares }];
-
-    const appsByShares = new Map<number, ApplicationRecord[]>();
+    const panKey = target.pan.trim().toUpperCase() || `inv:${target.investor.id}`;
+    let group = panGroups.get(panKey);
+    if (!group) {
+      group = [];
+      panGroups.set(panKey, group);
+    }
     for (const app of target.applications) {
-      const list = appsByShares.get(app.snapshot.sharesApplied);
-      if (list) list.push(app);
-      else appsByShares.set(app.snapshot.sharesApplied, [app]);
+      group.push({ target, app, item });
+    }
+  }
+
+  for (const entries of panGroups.values()) {
+    const primaryItem = entries[0]!.item;
+    const records: WorkerAllotmentRecord[] =
+      primaryItem.records && primaryItem.records.length > 0 ? primaryItem.records : [];
+
+    // Case 2: Exactly 1 logged application across this PAN AND at most 1 registrar record
+    if (entries.length === 1 && records.length <= 1) {
+      const { target, app, item } = entries[0]!;
+      const singleRec = records[0];
+      const reportedApplied = singleRec ? singleRec.appliedShares : item.appliedShares;
+      const reportedAllotted = singleRec ? singleRec.allottedShares : item.allottedShares;
+
+      // If the registrar reported a positive appliedShares count that does not match this application,
+      // never force-assign it — flag verification_required for manual review.
+      if (reportedApplied > 0 && reportedApplied !== app.snapshot.sharesApplied) {
+        pushVerificationRequired(target, app, item, [
+          { appliedShares: reportedApplied, allottedShares: reportedAllotted },
+        ]);
+        continue;
+      }
+
+      const recStatus: "allotted" | "not_allotted" =
+        singleRec !== undefined
+          ? singleRec.allottedShares > 0
+            ? "allotted"
+            : "not_allotted"
+          : item.status === "allotted" && item.allottedShares > 0
+            ? "allotted"
+            : "not_allotted";
+      pushMatchedRecord(target, app, recStatus, reportedAllotted);
+      continue;
     }
 
-    for (const [shares, groupApps] of appsByShares.entries()) {
-      const exactMatches = records.filter((r) => r.appliedShares === shares);
-      const pool = exactMatches.length > 0 ? exactMatches : records;
+    // Case 3: Multiple applications on this PAN (same investor OR shared PAN across 2 Demats)
+    // OR multiple registrar records returned for a single logged application.
+    // ChatGPT P0 + Gemini P1-2:
+    // - Never assign a scalar/absent records[] result across multiple applications.
+    // - Never fall back from exactMatches to non-matching records (e.g. an aggregate 450-share record).
+    // - Never assign 1 registrar record to >=2 applications: require exactMatches.length === groupEntries.length
+    //   and unambiguous outcomes; otherwise mark verification_required for manual review.
+    if (records.length === 0) {
+      const fallbackCandidates =
+        primaryItem.appliedShares > 0 || primaryItem.allottedShares > 0
+          ? [{ appliedShares: primaryItem.appliedShares, allottedShares: primaryItem.allottedShares }]
+          : [];
+      for (const { target, app, item } of entries) {
+        pushVerificationRequired(target, app, item, fallbackCandidates);
+      }
+      continue;
+    }
 
-      if (groupApps.length === 1) {
-        const app = groupApps[0]!;
-        const rec = exactMatches.length === 1 ? exactMatches[0]! : pool.length === 1 ? pool[0]! : undefined;
-        if (rec) {
-          const recStatus = rec.allottedShares > 0 ? "allotted" : "not_allotted";
-          const mapped = mapWorkerAllotmentResult(recStatus, rec.allottedShares, app.snapshot.sharesApplied);
-          const prot = classifyAppProtection(app, mapped);
-          rows.push({
-            rowKey: `app:${app.id}`,
-            investorId: target.investor.id,
-            investorFullName: target.investor.fullName,
-            maskedPan: target.investor.maskedPan,
-            applicationId: app.id,
-            category: app.category,
-            sharesApplied: app.snapshot.sharesApplied,
-            isDraft: !app.submitted,
-            hasApplication: true,
-            workerStatus: recStatus,
-            allottedShares: mapped.allottedShares,
-            group: groupForMapped(mapped),
-            mapped,
-            needsManualPick: false,
-            protectedReason: prot.protectedReason,
-            selectable: prot.selectable,
-            selected: prot.selected,
-          });
-        } else {
-          // Multiple records without exact single match -> require manual pick
-          rows.push({
-            rowKey: `app:${app.id}`,
-            investorId: target.investor.id,
-            investorFullName: target.investor.fullName,
-            maskedPan: target.investor.maskedPan,
-            applicationId: app.id,
-            category: app.category,
-            sharesApplied: app.snapshot.sharesApplied,
-            isDraft: !app.submitted,
-            hasApplication: true,
-            workerStatus: item.status,
-            allottedShares: 0,
-            group: "verification_required",
-            needsManualPick: true,
-            candidateRecords: pool,
-            selectable: false,
-            selected: false,
-          });
+    const entriesByShares = new Map<
+      number,
+      Array<{ target: CheckerInvestorTarget; app: ApplicationRecord; item: WorkerCheckItem }>
+    >();
+    for (const entry of entries) {
+      const shares = entry.app.snapshot.sharesApplied;
+      const list = entriesByShares.get(shares);
+      if (list) list.push(entry);
+      else entriesByShares.set(shares, [entry]);
+    }
+
+    for (const [shares, groupEntries] of entriesByShares.entries()) {
+      const exactMatches = records.filter((r) => r.appliedShares === shares);
+      const distinctOutcomes = new Set(exactMatches.map((r) => r.allottedShares));
+
+      // Strict 1:1 matching: exact count of exact-share records must equal the number of applications
+      // in this share-size bucket, AND outcomes must be unambiguous.
+      if (exactMatches.length === groupEntries.length && (groupEntries.length === 1 || distinctOutcomes.size === 1)) {
+        for (let i = 0; i < groupEntries.length; i++) {
+          const { target, app } = groupEntries[i]!;
+          const rec = exactMatches[i]!;
+          const recStatus: "allotted" | "not_allotted" = rec.allottedShares > 0 ? "allotted" : "not_allotted";
+          pushMatchedRecord(target, app, recStatus, rec.allottedShares);
         }
       } else {
-        // >=2 applications with identical appliedShares
-        const distinctOutcomes = new Set(pool.map((r) => r.allottedShares));
-        if (distinctOutcomes.size === 1 && pool.length >= 1) {
-          // Unambiguous: every matching record has the exact same allottedShares
-          const allotted = pool[0]!.allottedShares;
-          const recStatus = allotted > 0 ? "allotted" : "not_allotted";
-          for (const app of groupApps) {
-            const mapped = mapWorkerAllotmentResult(recStatus, allotted, app.snapshot.sharesApplied);
-            const prot = classifyAppProtection(app, mapped);
-            rows.push({
-              rowKey: `app:${app.id}`,
-              investorId: target.investor.id,
-              investorFullName: target.investor.fullName,
-              maskedPan: target.investor.maskedPan,
-              applicationId: app.id,
-              category: app.category,
-              sharesApplied: app.snapshot.sharesApplied,
-              isDraft: !app.submitted,
-              hasApplication: true,
-              workerStatus: recStatus,
-              allottedShares: mapped.allottedShares,
-              group: groupForMapped(mapped),
-              mapped,
-              needsManualPick: false,
-              protectedReason: prot.protectedReason,
-              selectable: prot.selectable,
-              selected: prot.selected,
-            });
-          }
-        } else {
-          // Mixed outcomes for identical appliedShares -> DO NOT GUESS (Gemini Guardrail #3)
-          for (const app of groupApps) {
-            rows.push({
-              rowKey: `app:${app.id}`,
-              investorId: target.investor.id,
-              investorFullName: target.investor.fullName,
-              maskedPan: target.investor.maskedPan,
-              applicationId: app.id,
-              category: app.category,
-              sharesApplied: app.snapshot.sharesApplied,
-              isDraft: !app.submitted,
-              hasApplication: true,
-              workerStatus: item.status,
-              allottedShares: 0,
-              group: "verification_required",
-              needsManualPick: true,
-              candidateRecords: pool,
-              selectable: false,
-              selected: false,
-            });
-          }
+        const candidates = exactMatches.length > 0 ? exactMatches : records;
+        for (const { target, app, item } of groupEntries) {
+          pushVerificationRequired(target, app, item, candidates);
         }
       }
     }

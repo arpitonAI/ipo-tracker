@@ -409,13 +409,18 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       .map((t) => t.investor.id);
   }, [activeTargets, resultsByInvestorId]);
 
+  const scopedRows = useMemo(
+    () => (scope === "applied" ? previewRows.filter((r) => r.hasApplication) : previewRows),
+    [previewRows, scope]
+  );
+
   const counts = useMemo(() => {
     let allotted = 0;
     let verification = 0;
     let error = 0;
     let notAllotted = 0;
     let didNotApply = 0;
-    for (const r of previewRows) {
+    for (const r of scopedRows) {
       if (r.group === "allotted") allotted++;
       else if (r.group === "verification_required") verification++;
       else if (r.group === "error") error++;
@@ -423,7 +428,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       else didNotApply++;
     }
     return { allotted, verification, error, notAllotted, didNotApply };
-  }, [previewRows]);
+  }, [scopedRows]);
 
   const selectedCount = useMemo(
     () => previewRows.filter((r) => r.selected && r.applicationId && !r.needsManualPick).length,
@@ -431,12 +436,12 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
   );
 
   const visibleMainRows = useMemo(
-    () => previewRows.filter((r) => r.group !== "did_not_apply"),
-    [previewRows]
+    () => scopedRows.filter((r) => r.group !== "did_not_apply"),
+    [scopedRows]
   );
   const didNotApplyRows = useMemo(
-    () => previewRows.filter((r) => r.group === "did_not_apply"),
-    [previewRows]
+    () => scopedRows.filter((r) => r.group === "did_not_apply"),
+    [scopedRows]
   );
 
   const filteredCompanies = useMemo(() => {
@@ -916,7 +921,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                 {row.needsManualPick && row.candidateRecords && (
                   <div style={{ background: "#FFFBEB", padding: 8, borderRadius: 8, display: "flex", flexDirection: "column", gap: 6 }}>
                     <div style={{ fontSize: 11, fontWeight: 700, color: "#92400E" }}>
-                      Multiple bids with same shares — pick outcome for this bid:
+                      Ambiguous or unmatched registrar record — pick outcome for this bid:
                     </div>
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {[...new Set(row.candidateRecords.map((c) => c.allottedShares))].map((sh) => (

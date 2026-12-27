@@ -810,7 +810,8 @@ export class CapitalLedgerEngine {
     const authoritativeProtected =
       existingIsAuthoritative &&
       (app.allotmentProvenance === "registrar_verified" || app.allotmentProvenance === "manual_confirmed") &&
-      params.provenance === "worker_error";
+      params.provenance === "worker_error" &&
+      params.status === "error_unavailable";
 
     app.latestCheckStatus = params.status;
     app.latestCheckErrorClass = params.errorClass;
@@ -1256,11 +1257,12 @@ export class CapitalLedgerEngine {
     }
 
     // Authoritative outcome derived SOLELY from current effective status (never sticky historical events!)
+    // Gemini P0-1: an existing registrar_verified or manual_confirmed outcome protected from a later
+    // worker_error remains authoritative even while hasUnresolvedLatestCheck flags the failed re-check.
     const hasAuthoritativeOutcome =
-      ((app.allotmentStatus === "allotted" ||
-        app.allotmentStatus === "partial" ||
-        app.allotmentStatus === "not_allotted") &&
-        !(app.hasUnresolvedLatestCheck && app.allotmentProvenance !== "manual_confirmed")) ||
+      app.allotmentStatus === "allotted" ||
+      app.allotmentStatus === "partial" ||
+      app.allotmentStatus === "not_allotted" ||
       hasCancelledPostBlock ||
       hasIpoWithdrawn;
 
@@ -1331,7 +1333,6 @@ export class CapitalLedgerEngine {
       pastUnlockWindow &&
       timelineVerified &&
       hasAuthoritativeOutcome &&
-      !(app.hasUnresolvedLatestCheck && app.allotmentProvenance !== "manual_confirmed") &&
       !expectedExceedsBlocked &&
       !hasDebitMismatch &&
       !hasReleaseMismatch &&
