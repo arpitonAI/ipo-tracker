@@ -1155,12 +1155,11 @@ describe("Phase 5 Pass 4 Final Pre-Launch Polish", () => {
     expect(mapWorkerAllotmentResult("not_allotted", 0, 150)).toMatchObject({ status: "not_allotted", provenance: "registrar_verified" });
 
     const fs = await import("node:fs");
-    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
-    const start = appSrc.indexOf("const runLiveAllotmentCheck = async");
-    const body = appSrc.slice(start, appSrc.indexOf("const handleImportV1Cloud", start));
-    expect(body).toContain("if (!list.matchedCompany)");
-    expect(body).toContain("mapWorkerAllotmentResult(");
-    expect(body).not.toContain(': "not_allotted"');
+    const sheetSrc = fs.readFileSync(new URL("../components/AllotmentCheckerSheet.tsx", import.meta.url), "utf8");
+    const runnerSrc = fs.readFileSync(new URL("../services/allotmentRunner.ts", import.meta.url), "utf8");
+    expect(sheetSrc).toContain("iposResp.matchedCompany");
+    expect(runnerSrc).toContain("mapWorkerAllotmentResult(");
+    expect(runnerSrc).toContain('if (row.mapped.provenance !== "registrar_verified")');
 
     // Recording verification_required / error_unavailable never releases blocked capital.
     const eng = createSeededEngine();
@@ -1391,10 +1390,12 @@ describe("Phase 5 Pass 5 Locked-Vault Edit Gate", () => {
       "const confirmBankBlock = (appId: string, ref: string, bankDate: string) => {",
       "const recordManualAllotment = () => {",
       "const importPublishedAllotments = async (ipoId: string) => {",
-      "const runLiveAllotmentCheck = async (ipoId: string) => {",
+      "const handleSetVaultPassphrase = async (passphrase: string) => {",
+      "const handleSaveSinglePan = async (investorId: string, pan: string) => {",
+      "const handleRecoverV1Pans = async (v1PasscodeOverride?: string): Promise<string> => {",
       "const handleImportV1Cloud = async () => {",
     ]) {
-      expect(bodyOf(marker), marker).toContain("if (guardVaultLockedForEdits()) return;");
+      expect(bodyOf(marker), marker).toContain("if (guardVaultLockedForEdits()) return");
     }
     // Inline mutation handlers: mark submitted (x2), quota toggle, verify timeline, settlement
     // override / flag / clear / refund / undo, confirm bank block, plan applications.

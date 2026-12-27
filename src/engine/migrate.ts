@@ -20,6 +20,8 @@ import {
   type ValidatedBackupSnapshot,
 } from "./backup-validator";
 import { CapitalLedgerEngine } from "./ledger";
+import { isValidPan, normalizePan, sha256HexSync } from "./hash";
+export { sha256HexSync };
 import {
   LAKH_2,
   LAKH_5,
@@ -98,6 +100,13 @@ export interface MigrationResult {
   };
   warnings: string[];
   rawV1Preserved: string;
+  /** Valid 10-char PANs recovered from v1 accounts, keyed by migrated v2 investorId. Never written to plaintext/device-key cache. */
+  recoveredPans: Record<string, string>;
+  panSummary: {
+    migrated: number;
+    missing: number;
+    invalid: number;
+  };
 }
 
 function inferEntityType(name: string): InvestorEntityType {
@@ -117,55 +126,6 @@ export function normalizedV1Identifier(acct: Pick<V1Account, "pan" | "panFull">)
   const full = String(acct.panFull || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
   if (full) return full;
   return String(acct.pan || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-}
-
-/** Minimal synchronous SHA-256 (migration must stay synchronous and browser-safe). */
-export function sha256HexSync(input: string): string {
-  const K = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-  ];
-  const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
-  const bytes = Array.from(new TextEncoder().encode(input));
-  const bitLen = bytes.length * 8;
-  bytes.push(0x80);
-  while (bytes.length % 64 !== 56) bytes.push(0);
-  const hi = Math.floor(bitLen / 0x100000000);
-  const lo = bitLen >>> 0;
-  bytes.push((hi >>> 24) & 0xff, (hi >>> 16) & 0xff, (hi >>> 8) & 0xff, hi & 0xff);
-  bytes.push((lo >>> 24) & 0xff, (lo >>> 16) & 0xff, (lo >>> 8) & 0xff, lo & 0xff);
-  const rotr = (x: number, n: number) => ((x >>> n) | (x << (32 - n))) >>> 0;
-  const w = new Array<number>(64);
-  for (let off = 0; off < bytes.length; off += 64) {
-    for (let i = 0; i < 16; i++) {
-      w[i] = ((bytes[off + i * 4]! << 24) | (bytes[off + i * 4 + 1]! << 16) | (bytes[off + i * 4 + 2]! << 8) | bytes[off + i * 4 + 3]!) >>> 0;
-    }
-    for (let i = 16; i < 64; i++) {
-      const s0 = rotr(w[i - 15]!, 7) ^ rotr(w[i - 15]!, 18) ^ (w[i - 15]! >>> 3);
-      const s1 = rotr(w[i - 2]!, 17) ^ rotr(w[i - 2]!, 19) ^ (w[i - 2]! >>> 10);
-      w[i] = (w[i - 16]! + s0 + w[i - 7]! + s1) >>> 0;
-    }
-    let [a, b, c, d, e, f, g, h] = H as [number, number, number, number, number, number, number, number];
-    for (let i = 0; i < 64; i++) {
-      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-      const ch = (e & f) ^ (~e & g);
-      const t1 = (h + S1 + ch + K[i]! + w[i]!) >>> 0;
-      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-      const maj = (a & b) ^ (a & c) ^ (b & c);
-      const t2 = (S0 + maj) >>> 0;
-      h = g; g = f; f = e; e = (d + t1) >>> 0;
-      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
-    }
-    H[0] = (H[0]! + a) >>> 0; H[1] = (H[1]! + b) >>> 0; H[2] = (H[2]! + c) >>> 0; H[3] = (H[3]! + d) >>> 0;
-    H[4] = (H[4]! + e) >>> 0; H[5] = (H[5]! + f) >>> 0; H[6] = (H[6]! + g) >>> 0; H[7] = (H[7]! + h) >>> 0;
-  }
-  return H.map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
 /** panHash computed strictly from the normalized identifier string alone (never mixed with accountId). */
@@ -295,6 +255,10 @@ export function migrateV1ToV2(
   const acctIdMap = new Map<string, { investorId: string; dematId: string; bankId: string }>();
   const usedInvestorIds = new Set<string>();
   const purePanHashByInvestor = new Map<string, string>();
+  const recoveredPans: Record<string, string> = {};
+  let pansMigrated = 0;
+  let pansMissing = 0;
+  let pansInvalid = 0;
 
   sortedAccts.forEach((raw, idx) => {
     if (!raw || typeof raw !== "object" || !raw.id || !String(raw.name || "").trim()) {
@@ -311,6 +275,16 @@ export function migrateV1ToV2(
 
     // Honest mask; on collisions the real mask is kept (never replaced by synthetic last-4 digits).
     const maskedPan = maskPanSafely(raw);
+    const rawFullPan = normalizePan(raw.panFull || "");
+    if (!rawFullPan) {
+      pansMissing++;
+    } else if (isValidPan(rawFullPan)) {
+      recoveredPans[cleanId] = rawFullPan;
+      pansMigrated++;
+    } else {
+      pansInvalid++;
+      warnings.push('v1 account "' + String(raw.name).trim() + '" has an invalid full PAN format and was not carried into panVault.');
+    }
     // Blank / missing identifiers must never collide: each such account gets its own deterministic hash.
     const identifierMissing = normalizedV1Identifier(raw) === "";
     const pureHash = identifierMissing ? "v1-missing-pan-" + cleanId : computeMigratedPanHash(raw);
@@ -664,5 +638,125 @@ export function migrateV1ToV2(
     },
     warnings,
     rawV1Preserved,
+    recoveredPans,
+    panSummary: {
+      migrated: pansMigrated,
+      missing: pansMissing,
+      invalid: pansInvalid,
+    },
+  };
+}
+
+export interface PanRecoveryReport {
+  matched: Record<string, string>;
+  summary: {
+    recovered: number;
+    alreadyPresent: number;
+    missing: number;
+    invalid: number;
+    unmatchedOrAmbiguous: number;
+  };
+  details: string[];
+}
+
+function normalizeInvestorName(name: string): string {
+  return String(name || "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * Matches valid full PANs from a v1 database (localStorage or read-only v1 cloud) against
+ * existing v2 investors.
+ * Strict matching order (ChatGPT + Gemini Guardrail #5):
+ * 1. Exact deterministic v1 investor ID ("INV-V1-" + sanitized v1 id).
+ * 2. Exact normalized fullName + matching 4-digit PAN tail (investor.maskedPan.slice(5, 9)).
+ *    If more than one investor matches, the account is skipped as ambiguous.
+ */
+export function recoverV1PansForInvestors(
+  v1Db: Partial<V1Database>,
+  investors: InvestorAccount[],
+  existingPanVault: Record<string, string> = {}
+): PanRecoveryReport {
+  const accounts = Array.isArray(v1Db?.accounts) ? v1Db.accounts : [];
+  const investorById = new Map(investors.map((inv) => [inv.id, inv]));
+  const matched: Record<string, string> = {};
+  const details: string[] = [];
+  let recovered = 0;
+  let alreadyPresent = 0;
+  let missing = 0;
+  let invalid = 0;
+  let unmatchedOrAmbiguous = 0;
+
+  for (const raw of accounts) {
+    if (!raw || typeof raw !== "object") continue;
+    const rawFull = normalizePan(raw.panFull || "");
+    if (!rawFull) {
+      missing++;
+      continue;
+    }
+    if (!isValidPan(rawFull)) {
+      invalid++;
+      details.push(`Skipped invalid PAN format for v1 account "${String(raw.name || raw.id || "unknown")}".`);
+      continue;
+    }
+
+    // 1. Match by deterministic v1 investor ID
+    const slug = String(raw.id ?? "").replace(/[^A-Za-z0-9_-]/g, "");
+    let target: InvestorAccount | undefined = slug ? investorById.get("INV-V1-" + slug) : undefined;
+
+    // 2. Fallback: exact normalized fullName + 4-digit PAN tail (must be unique)
+    if (!target) {
+      const targetName = normalizeInvestorName(raw.name || "");
+      const panTail = rawFull.slice(5, 9);
+      const candidates = investors.filter(
+        (inv) =>
+          normalizeInvestorName(inv.fullName) === targetName &&
+          inv.maskedPan.length === 10 &&
+          inv.maskedPan.slice(5, 9) === panTail
+      );
+      if (candidates.length === 1) {
+        target = candidates[0];
+      } else if (candidates.length > 1) {
+        unmatchedOrAmbiguous++;
+        details.push(`Skipped ambiguous match for "${String(raw.name || "")}" (${candidates.length} investors share the same name and PAN tail).`);
+        continue;
+      }
+    }
+
+    if (!target) {
+      unmatchedOrAmbiguous++;
+      details.push(`No matching v2 investor found for v1 account "${String(raw.name || raw.id || "unknown")}".`);
+      continue;
+    }
+
+    const existing = existingPanVault[target.id];
+    if (existing && normalizePan(existing) === rawFull) {
+      alreadyPresent++;
+      continue;
+    }
+    if (existing && normalizePan(existing) !== rawFull) {
+      alreadyPresent++;
+      details.push(`Kept existing saved PAN for "${target.fullName}" (already set in vault).`);
+      continue;
+    }
+    if (matched[target.id]) {
+      unmatchedOrAmbiguous++;
+      details.push(`Multiple v1 accounts pointed to "${target.fullName}"; skipped duplicate.`);
+      continue;
+    }
+
+    matched[target.id] = rawFull;
+    recovered++;
+  }
+
+  return {
+    matched,
+    summary: {
+      recovered,
+      alreadyPresent,
+      missing,
+      invalid,
+      unmatchedOrAmbiguous,
+    },
+    details,
   };
 }

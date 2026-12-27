@@ -13,6 +13,7 @@ import {
   Layers,
   Lock,
   RotateCcw,
+  Search,
   ShieldCheck,
   Database,
   Unlock,
@@ -26,9 +27,15 @@ import { CapitalLedgerEngine } from "./engine/ledger";
 import { createSeededEngine } from "./engine/seed";
 import {
   migrateV1ToV2,
+  recoverV1PansForInvestors,
   V1_BACKUP_PRESERVE_KEY,
   V1_LOCALSTORAGE_KEY,
+  type V1Account,
+  type V1Database,
 } from "./engine/migrate";
+import { computePanHash, isValidPan, maskPan, normalizePan } from "./engine/hash";
+import { AllotmentCheckerSheet } from "./components/AllotmentCheckerSheet";
+import { applyAllotmentPreviewToEngine } from "./services/allotmentRunner";
 import {
   buildCloudVaultDocument,
   completeRedirectSignIn,
@@ -64,21 +71,20 @@ import {
   canPersistLocalSnapshot,
   canRunAutomaticFeedRefresh,
   isVaultLockedForEdits,
+  isCachePassphraseProtected,
+  performVaultLockOrSignOut,
+  resolvePostBackupRestorePassphrase,
+  verifyEncryptedPanPersistence,
   outboxFlushLeavesDirty,
 } from "./services/localState";
 import { readV1CloudDatabase, V1_CLOUD_BACKUP_PRESERVE_KEY } from "./services/v1CloudImport";
 import {
-  callAllotmentWorker,
   decryptPublishedResults,
-  detectWorkerRegistrar,
   fetchEncryptedResultsFile,
   loadDeviceResultsPrivateKey,
-  type WorkerCheckResponse,
-  type WorkerIposResponse,
-  mapWorkerAllotmentResult,
   publishedEntryMatchesIpo,
 } from "./services/allotmentFeed";
-import { getFirebaseIdToken, sha256Hex } from "./services/firebaseSync";
+import { getFirebaseIdToken } from "./services/firebaseSync";
 import type { User } from "firebase/auth";
 import { decryptBackup, encryptBackup, MIN_PASSPHRASE_LENGTH } from "./engine/backup";
 import {
@@ -203,7 +209,7 @@ export default function App({ clock }: AppProps = {}) {
    * (vault passphrase when unlocked, otherwise this device's local vault key) so a reload
    * never loses edits. baseRevision (last cloud-confirmed revision) is never advanced here.
    */
-  const commitLocalMutation = () => {
+  const commitLocalMutation = (): Promise<boolean> => {
     // Pass 4 (ChatGPT P0): never replace the saved local vault while the startup restore is still
     // pending or a passphrase-locked local vault is waiting to be unlocked.
     if (
@@ -217,7 +223,7 @@ export default function App({ clock }: AppProps = {}) {
       setLocalPersistWarning(
         "Saved data on this device has not been restored yet. Restore it (enter the vault passphrase) before making changes, so the saved copy is not overwritten."
       );
-      return;
+      return Promise.resolve(false);
     }
     engine.syncTimelineEstimates(nowIso());
     setTick((t) => t + 1);
@@ -226,21 +232,29 @@ export default function App({ clock }: AppProps = {}) {
     const snapshot = engine.exportState();
     const pass = syncPassphraseRef.current;
     const usePass = pass.length >= MIN_PASSPHRASE_LENGTH;
+    const requirePassphrase = engine.hasSavedPans() || isCachePassphraseProtected();
+    if (requirePassphrase && !usePass) {
+      setLocalPersistWarning(
+        "Vault passphrase required to save changes while encrypted PANs are stored. Unlock with your vault passphrase first."
+      );
+      return Promise.resolve(false);
+    }
     const key = usePass ? pass : getOrCreateLocalVaultKey();
     if (!key) {
       setLocalPersistWarning(
         "Browser storage is unavailable, so edits cannot be saved on this device. Export an encrypted backup before closing."
       );
-      return;
+      return Promise.resolve(false);
     }
     const baseRevision = localBaseRevisionRef.current;
     const stamp = nowIso();
-    persistChainRef.current = persistChainRef.current
+    const resultPromise: Promise<boolean> = persistChainRef.current
       .then(async () => {
         const ok = await persistLocalMutation({
           snapshot,
           passphrase: key,
           deviceKey: !usePass,
+          forbidDeviceKeyFallback: requirePassphrase,
           baseRevision,
           deviceId,
           nowIso: stamp,
@@ -248,10 +262,14 @@ export default function App({ clock }: AppProps = {}) {
         setLocalPersistWarning(
           ok ? null : "Local encrypted save failed (browser storage full or unavailable). Export an encrypted backup now."
         );
+        return ok;
       })
       .catch(() => {
         setLocalPersistWarning("Local encrypted save failed. Export an encrypted backup now.");
+        return false;
       });
+    persistChainRef.current = resultPromise.then(() => undefined);
+    return resultPromise;
   };
 
   /**
@@ -414,7 +432,10 @@ export default function App({ clock }: AppProps = {}) {
 
   const [allotmentCheckBusy, setAllotmentCheckBusy] = useState(false);
   const [allotmentCheckMsg, setAllotmentCheckMsg] = useState<string | null>(null);
-  const [ephemeralPans, setEphemeralPans] = useState<Record<string, string>>({});
+  const [checkerIpoId, setCheckerIpoId] = useState<string | null>(null);
+  const allotmentAbortRef = useRef<AbortController | null>(null);
+  const [pendingV1Pans, setPendingV1Pans] = useState<Record<string, string>>({});
+  const [investorPassphraseInput, setInvestorPassphraseInput] = useState("");
   const [manualAllotAppId, setManualAllotAppId] = useState<string | null>(null);
   const [manualAllotStatus, setManualAllotStatus] = useState<AllotmentStatus>("allotted");
   const [manualAllotShares, setManualAllotShares] = useState("");
@@ -648,9 +669,23 @@ export default function App({ clock }: AppProps = {}) {
         localRestoreStateRef.current = "done";
         setLocalRestoreTick((t) => t + 1);
       }
+      // Gemini P0-3: when restoring an encrypted backup containing panVault (or on a fresh/locked
+      // device), promote the valid restorePassphrase into syncPassphrase BEFORE persisting so
+      // commitLocalMutation() saves under passphrase encryption instead of aborting.
+      const passPlan = resolvePostBackupRestorePassphrase({
+        currentSyncPassphrase: syncPassphraseRef.current,
+        restorePassphrase,
+        restoredHasSavedPans: engine.hasSavedPans(),
+        minLength: MIN_PASSPHRASE_LENGTH,
+      });
+      if (passPlan.shouldUpdate) {
+        setSyncPassphrase(passPlan.nextSyncPassphrase);
+        syncPassphraseRef.current = passPlan.nextSyncPassphrase;
+      }
+      setRestorePassphrase("");
       // Gemini cleanup: a valid backup restore replaces local state, so drop any stale offline queue item.
       clearOfflineOutbox();
-      commitLocalMutation();
+      void commitLocalMutation();
       setBackupStatus(
         `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
       );
@@ -958,13 +993,60 @@ export default function App({ clock }: AppProps = {}) {
     }
   };
 
+  /**
+   * Gemini Guardrail #1 + ChatGPT Q1:
+   * Immediately aborts any active allotment check, clears in-memory PANs/passphrase, and when
+   * saved PANs or a passphrase-protected local cache exist, wipes in-memory engine state and
+   * engages the blocking .vault-gate so unlocking cryptographically re-decrypts from disk.
+   */
+  const lockVaultAndWipeMemory = (reason: "autolock" | "signout") =>
+    performVaultLockOrSignOut(reason, {
+      abortActiveRun: () => {
+        if (allotmentAbortRef.current) {
+          allotmentAbortRef.current.abort();
+          allotmentAbortRef.current = null;
+        }
+      },
+      closeChecker: () => setCheckerIpoId(null),
+      clearPendingV1Pans: () => setPendingV1Pans({}),
+      clearInvestorForm: () => {
+        setInvestorForm(null);
+        setInvestorFormError(null);
+      },
+      clearInvestorPassphraseInput: () => setInvestorPassphraseInput(""),
+      clearSyncPassphrase: () => {
+        setSyncPassphrase("");
+        syncPassphraseRef.current = "";
+      },
+      clearLocalRestorePassphrase: () => setLocalRestorePassphrase(""),
+      clearBackupPassphrase: () => setBackupPassphrase(""),
+      clearRestorePassphrase: () => setRestorePassphrase(""),
+      clearV1CloudPasscode: () => setV1CloudPasscode(""),
+      hideRevealedIds: () => setRevealIds(false),
+      hasSavedPans: () => engine.hasSavedPans(),
+      wipeEngineAndPanVault: () => {
+        engine.clearPanVault();
+        engine.restoreState(new CapitalLedgerEngine().exportState());
+      },
+      engageVaultGate: () => {
+        setLocalRestoreNeeded(true);
+        setTick((t) => t + 1);
+      },
+      setAppLocked: () => setLocked(true),
+    });
+
   const handleGoogleSignOut = async () => {
     try {
       await signOutFromGoogle();
+      const gated = lockVaultAndWipeMemory("signout");
       setSyncPassphrase("");
       syncPassphraseRef.current = "";
       setSyncStatus("signed_out");
-      setSyncMessage("Signed out cleanly.");
+      setSyncMessage(
+        gated
+          ? "Signed out cleanly. Vault locked — enter your vault passphrase to unlock saved PANs."
+          : "Signed out cleanly."
+      );
     } catch (err) {
       setSyncMessage(err instanceof Error ? err.message : "Sign-out failed.");
     }
@@ -1148,6 +1230,16 @@ export default function App({ clock }: AppProps = {}) {
         return;
       }
       engine.restoreState(res.snapshot);
+      const recoveredEntries = Object.entries(res.recoveredPans);
+      let pansSavedNow = 0;
+      if (recoveredEntries.length > 0 && syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
+        for (const [invId, p] of recoveredEntries) {
+          engine.setInvestorPan(invId, p);
+          pansSavedNow++;
+        }
+      } else if (recoveredEntries.length > 0) {
+        setPendingV1Pans(res.recoveredPans);
+      }
       const reset = getPostRestoreUiReset();
       setActiveIpoId(reset.activeIpoId);
       setSheetAppId(reset.sheetAppId);
@@ -1161,8 +1253,14 @@ export default function App({ clock }: AppProps = {}) {
       setLocalDirty(true);
       setHasV1LocalData(false);
       commitLocalMutation();
+      const panNote =
+        pansSavedNow > 0
+          ? ` Saved ${pansSavedNow} PAN(s) encrypted in vault (${res.panSummary.missing} missing, ${res.panSummary.invalid} invalid).`
+          : recoveredEntries.length > 0
+          ? ` ${recoveredEntries.length} PAN(s) ready — set a vault passphrase and tap "Recover saved PANs from v1" to store them encrypted.`
+          : "";
       setBackupStatus(
-        `Migrated v1 -> v2: ${res.summary.investorsMigrated} investors, ${res.summary.iposMigrated} IPOs, ${res.summary.applicationsMigrated} apps. Original v1 backup preserved safely.`
+        `Migrated v1 -> v2: ${res.summary.investorsMigrated} investors, ${res.summary.iposMigrated} IPOs, ${res.summary.applicationsMigrated} apps.${panNote} Original v1 backup preserved safely.`
       );
     } catch (err) {
       setBackupStatus(err instanceof Error ? err.message : "v1 migration failed.", true);
@@ -1201,7 +1299,9 @@ export default function App({ clock }: AppProps = {}) {
       return lastActivityRef.current;
     };
     const check = () => {
-      if (Date.now() - readLast() >= AUTO_LOCK_MS) setLocked(true);
+      if (Date.now() - readLast() >= AUTO_LOCK_MS) {
+        lockVaultAndWipeMemory("autolock");
+      }
     };
     mark();
     const events: Array<keyof WindowEventMap> = ["pointerdown", "pointermove", "keydown", "touchstart", "wheel", "scroll"];
@@ -1481,6 +1581,13 @@ export default function App({ clock }: AppProps = {}) {
         </div>
 
         <div className="content">
+          <button
+            className="btn btn-primary check-allotment-cta"
+            onClick={() => setCheckerIpoId(activeIpo.id)}
+          >
+            <Search size={16} />
+            Check Allotment{engine.getSavedPanCount() > 0 ? ` (${engine.getSavedPanCount()} saved PANs)` : ""}
+          </button>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <div className="segmented">
               {(["applications", "allotments", "capital"] as IpoSubTab[]).map((t) => (
@@ -1696,16 +1803,16 @@ export default function App({ clock }: AppProps = {}) {
             <>
               <div className="card form-stack">
                 <div style={{ fontSize: 13, fontWeight: 700 }}>Check allotments</div>
-                <div style={{ fontSize: 12, color: "#64748B" }}>Full PANs are used only for this live check and are never saved. v2 stores masked IDs only.</div>
-                {ipoApps.map((app) => (
-                  <div key={app.id} className="form-grid-2">
-                    <div style={{ fontSize: 12, alignSelf: "center" }}>{app.snapshot.investorFullName}</div>
-                    <input className="search-input" autoCapitalize="characters" maxLength={10} placeholder="Full PAN (not saved)" value={ephemeralPans[app.investorId] ?? ""} onChange={(e) => setEphemeralPans((prev) => ({ ...prev, [app.investorId]: e.target.value.toUpperCase() }))} />
-                  </div>
-                ))}
+                <div style={{ fontSize: 12, color: "#64748B" }}>
+                  Check all saved PANs in one tap with live progress, preview, and explicit Apply. Full PANs stay encrypted inside your passphrase-protected vault.
+                </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button className="btn btn-sm btn-primary" disabled={allotmentCheckBusy} onClick={() => void runLiveAllotmentCheck(activeIpo.id)}>Live registrar check</button>
-                  <button className="btn btn-sm" disabled={allotmentCheckBusy} onClick={() => void importPublishedAllotments(activeIpo.id)}>Import published results</button>
+                  <button className="btn btn-sm btn-primary" onClick={() => setCheckerIpoId(activeIpo.id)}>
+                    <Search size={13} /> Open One-Tap Allotment Checker
+                  </button>
+                  <button className="btn btn-sm" disabled={allotmentCheckBusy} onClick={() => void importPublishedAllotments(activeIpo.id)}>
+                    Import published results
+                  </button>
                 </div>
                 {allotmentCheckMsg && <div style={{ fontSize: 12, color: "#334155" }}>{allotmentCheckMsg}</div>}
               </div>
@@ -2808,6 +2915,18 @@ export default function App({ clock }: AppProps = {}) {
                   <Database size={13} /> Migrate Existing v1 Data (Non-Destructive)
                 </button>
               )}
+              {engine.investors.size > 0 && (
+                <button
+                  className="btn btn-sm btn-teal"
+                  onClick={() => {
+                    void handleRecoverV1Pans().catch((err) =>
+                      setBackupStatus(err instanceof Error ? err.message : "PAN recovery failed.", true)
+                    );
+                  }}
+                >
+                  <Database size={13} /> Recover saved PANs from v1
+                </button>
+              )}
               {engine.investors.size === 0 && (
                 <button className="btn btn-sm" onClick={handleLoadSampleData}>
                   Load Sample Demo Workspace
@@ -2930,7 +3049,7 @@ export default function App({ clock }: AppProps = {}) {
               style={{ width: "100%", marginTop: 10 }}
               onClick={() => {
                 setAccountDrawerOpen(false);
-                setLocked(true);
+                lockVaultAndWipeMemory("autolock");
               }}
             >
               <Lock size={13} /> Lock App Now
@@ -2944,12 +3063,6 @@ export default function App({ clock }: AppProps = {}) {
   // -----------------------------------------------------------------------
   // Pass 3 production screens: Investors, IPO terms, bank blocks, allotments
   // -----------------------------------------------------------------------
-  const maskPanInput = (pan: string): string => {
-    const p = pan.trim().toUpperCase();
-    if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(p)) return "XXXXX" + p.slice(5, 9) + "X";
-    if (p.length >= 4) return "XXXXX" + p.slice(-4) + "X";
-    return "XXXXXXXXXX";
-  };
   const maskTail = (value: string, prefix: string): string => {
     const v = value.replace(/[^A-Za-z0-9]/g, "");
     return v.length >= 4 ? prefix + v.slice(-4) : prefix + "XXXX";
@@ -3000,16 +3113,29 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
-    const pan = investorForm.pan.trim().toUpperCase();
+    const pan = normalizePan(investorForm.pan);
     let maskedPan = existing?.maskedPan ?? "XXXXXXXXXX";
     let panHash = existing?.panHash ?? "";
     if (pan) {
-      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      if (!isValidPan(pan)) {
         setInvestorFormError("PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).");
         return;
       }
-      maskedPan = maskPanInput(pan);
-      panHash = "pan-" + (await sha256Hex(pan));
+      // ChatGPT Q1 + Gemini Guardrail #1: saving a full PAN requires an active vault passphrase
+      if (syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH) {
+        if (investorPassphraseInput.length >= MIN_PASSPHRASE_LENGTH) {
+          setSyncPassphrase(investorPassphraseInput);
+          syncPassphraseRef.current = investorPassphraseInput;
+          setInvestorPassphraseInput("");
+        } else {
+          setInvestorFormError(
+            `Enter a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) below to save this PAN encrypted in your vault.`
+          );
+          return;
+        }
+      }
+      maskedPan = maskPan(pan);
+      panHash = computePanHash(pan);
     } else if (!existing) {
       // No identifier entered: distinct placeholder identity, never shared across investors.
       panHash = "no-pan-" + newId("INV");
@@ -3042,7 +3168,11 @@ export default function App({ clock }: AppProps = {}) {
       eligibleEmployeeIpos: investorForm.employeeIpos,
       eligiblePolicyholderIpos: investorForm.policyholderIpos,
     });
+    if (pan) {
+      engine.setInvestorPan(id, pan);
+    }
     setInvestorForm(null);
+    setInvestorPassphraseInput("");
     commitLocalMutation();
     notify(existing ? `Updated ${name}` : `Added ${name}`);
   };
@@ -3362,87 +3492,181 @@ export default function App({ clock }: AppProps = {}) {
     }
   };
 
-  const runLiveAllotmentCheck = async (ipoId: string) => {
+  const handleSetVaultPassphrase = async (passphrase: string) => {
     if (guardVaultLockedForEdits()) return;
-    setAllotmentCheckBusy(true);
-    setAllotmentCheckMsg(null);
-    try {
-      const ipo = engine.ipos.get(ipoId);
-      if (!ipo) return;
-      const registrar = detectWorkerRegistrar(ipo.registrar);
-      if (!registrar) throw new Error(`Registrar "${ipo.registrar}" is not supported by the live checker.`);
-      const token = await getFirebaseIdToken();
-      if (!token) throw new Error("Sign in with Google before running a live allotment check.");
-      const apps = [...engine.applications.values()].filter((a) => a.ipoId === ipoId);
-      const items = apps
-        .map((a) => ({
-          acctId: a.investorId,
-          appId: a.id,
-          pan: (ephemeralPans[a.investorId] || "").trim().toUpperCase(),
-          appliedShares: a.snapshot.sharesApplied,
-        }))
-        .filter((it) => /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(it.pan));
-      if (items.length === 0) {
-        throw new Error("Enter the full PAN for at least one investor below. PANs are used only for this check and are not saved.");
-      }
-      const list = (await callAllotmentWorker(
-        "/api/ipos",
-        { registrar, ipoName: ipo.name, symbol: ipo.liveId || "" },
-        token
-      )) as WorkerIposResponse;
-      // Pass 4 (Gemini P0-3): if the registrar list has no matching company, stop before /api/check.
-      if (!list.matchedCompany) {
-        setAllotmentCheckMsg(`"${ipo.name}" was not found on the registrar's IPO list yet. No allotment results were recorded.`);
-        return;
-      }
-      const companyId = list.matchedCompany.id;
-      let recorded = 0;
-      let needsCheck = 0;
-      let unavailable = 0;
-      for (let i = 0; i < items.length; i += 10) {
-        const chunk = items.slice(i, i + 10);
-        const res = (await callAllotmentWorker(
-          "/api/check",
-          { registrar, companyId, companyName: list.matchedCompany?.name, ipoName: ipo.name, items: chunk },
-          token
-        )) as WorkerCheckResponse;
-        for (const r of res.results) {
-          const app = engine.applications.get(r.appId || "") ?? apps.find((a) => a.investorId === r.acctId);
-          if (!app) continue;
-          // Pass 4 (Gemini P0-3): not_found -> verification_required (never not_allotted);
-          // rate_limited / error -> error_unavailable. Neither releases blocked capital.
-          const mapped = mapWorkerAllotmentResult(r.status, r.allottedShares, app.snapshot.sharesApplied);
-          try {
-            if (mapped.provenance === "registrar_verified" && !app.submitted) engine.submitApplication(app.id, nowIso());
-            engine.recordAllotmentCheck({
-              applicationId: app.id,
-              checkedAt: nowIso(),
-              bankDate: todayDateStr(),
-              status: mapped.status,
-              allottedShares: mapped.allottedShares,
-              provenance: mapped.provenance,
-              idempotencyKey: `worker-${app.id}-${r.status}-${mapped.status}-${mapped.allottedShares}-${engine.getAllotmentHistory(app.id).length}`,
-              rawNote: mapped.note,
-            });
-            if (mapped.status === "verification_required") needsCheck++;
-            else if (mapped.status === "error_unavailable") unavailable++;
-            else recorded++;
-          } catch {
-            /* rule rejection: leave for manual review */
-            unavailable++;
-          }
+    if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
+      throw new Error(`Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
+    }
+    setSyncPassphrase(passphrase);
+    syncPassphraseRef.current = passphrase;
+    // Flush any in-memory pending v1 PANs into the newly passphrase-protected vault
+    const pendingEntries = Object.entries(pendingV1Pans);
+    if (pendingEntries.length > 0) {
+      for (const [invId, p] of pendingEntries) {
+        if (engine.investors.has(invId) && isValidPan(p)) {
+          engine.setInvestorPan(invId, p);
         }
       }
-      setEphemeralPans({});
-      commitLocalMutation();
-      setAllotmentCheckMsg(
-        `Live check: ${recorded} result(s) recorded, ${needsCheck} need manual verification (no registrar record found), ${unavailable} unavailable (rate-limited or registrar error; blocked capital unchanged).`
-      );
-    } catch (err) {
-      setAllotmentCheckMsg(err instanceof Error ? err.message : "Live allotment check failed.");
-    } finally {
-      setAllotmentCheckBusy(false);
+      setPendingV1Pans({});
     }
+    commitLocalMutation();
+    await persistChainRef.current;
+    notify("Encrypted PAN vault enabled");
+  };
+
+  const handleSaveSinglePan = async (investorId: string, pan: string) => {
+    if (guardVaultLockedForEdits()) return;
+    if (syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH) {
+      throw new Error(`Set a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) before saving PANs.`);
+    }
+    engine.setInvestorPan(investorId, pan);
+    commitLocalMutation();
+    await persistChainRef.current;
+    notify("Saved PAN encrypted in vault");
+  };
+
+  /**
+   * ChatGPT + Gemini Guardrail #5:
+   * Recovers full PANs from untouched local v1 storage AND (when signed in) read-only legacy v1
+   * Firestore accounts. Requires an active vault passphrase before saving, verifies encrypted
+   * persistence before offering plaintext local v1 cleanup, and reports an honest count summary.
+   */
+  const handleRecoverV1Pans = async (v1PasscodeOverride?: string): Promise<string> => {
+    if (guardVaultLockedForEdits()) return "Unlock your vault first before recovering PANs.";
+    if (syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH) {
+      throw new Error(`Set a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) before recovering PANs.`);
+    }
+
+    const localKeyAccounts = new Map<string, V1Account[]>();
+    const seenRawLocal = new Set<string>();
+    const mergedAccounts: V1Account[] = [];
+    const seenAccountKeys = new Set<string>();
+
+    const pushUniqueAccounts = (accounts: V1Account[]) => {
+      for (const acc of accounts) {
+        const panCandidate = (acc.panFull || acc.pan || "").trim().toUpperCase();
+        const dedupKey = `${acc.id ?? ""}|${(acc.name ?? "").trim().toUpperCase()}|${panCandidate}`;
+        if (seenAccountKeys.has(dedupKey)) continue;
+        seenAccountKeys.add(dedupKey);
+        mergedAccounts.push(acc);
+      }
+    };
+
+    for (const key of [V1_LOCALSTORAGE_KEY, V1_BACKUP_PRESERVE_KEY]) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<V1Database>;
+          if (Array.isArray(parsed?.accounts) && parsed.accounts.length > 0) {
+            localKeyAccounts.set(key, parsed.accounts);
+            // Deduplicate identical local copies (e.g. post-migration backup mirror)
+            if (!seenRawLocal.has(raw)) {
+              seenRawLocal.add(raw);
+              pushUniqueAccounts(parsed.accounts);
+            }
+          }
+        }
+      } catch {
+        /* ignore malformed local entry */
+      }
+    }
+
+    let cloudLockedAccounts = 0;
+    let cloudEncryptedAccounts = 0;
+    const effectiveV1Passcode = v1PasscodeOverride || v1CloudPasscode || undefined;
+    if (authUser) {
+      try {
+        const cloudRes = await readV1CloudDatabase(authUser.uid, effectiveV1Passcode);
+        cloudLockedAccounts = cloudRes.lockedAccounts;
+        cloudEncryptedAccounts = cloudRes.encryptedAccounts;
+        if (cloudRes.db.accounts.length > 0) {
+          pushUniqueAccounts(cloudRes.db.accounts);
+        }
+      } catch (err: unknown) {
+        // ChatGPT P1 + Gemini P1-1: never swallow wrong v1 cloud passcode errors when a passcode
+        // was explicitly supplied or when no local accounts exist.
+        const errObj = err instanceof Error ? err : new Error("Failed to read legacy v1 cloud accounts.");
+        if (effectiveV1Passcode || mergedAccounts.length === 0 || /passcode/i.test(errObj.message)) {
+          throw errObj;
+        }
+      }
+    }
+
+    if (mergedAccounts.length === 0) {
+      return "No v1 local or cloud accounts found to recover PANs from.";
+    }
+
+    const existingPans = Object.fromEntries(engine.panVault.entries());
+    const investorsList = [...engine.investors.values()];
+    const report = recoverV1PansForInvestors({ accounts: mergedAccounts }, investorsList, existingPans);
+    const recoveredPans: Record<string, string> = {};
+    for (const [invId, pan] of Object.entries(report.matched)) {
+      engine.setInvestorPan(invId, pan);
+      recoveredPans[invId] = pan;
+    }
+
+    const localKeysWithPans = new Set<string>();
+    if (report.summary.recovered > 0) {
+      const recoveredSet = new Set(Object.values(recoveredPans).map((p) => p.toUpperCase()));
+      for (const [key, accounts] of localKeyAccounts.entries()) {
+        if (accounts.some((a) => recoveredSet.has((a.panFull || a.pan || "").trim().toUpperCase()))) {
+          localKeysWithPans.add(key);
+        }
+      }
+    }
+
+    let cleanupNote = "";
+    if (report.summary.recovered > 0) {
+      const persistOk = await commitLocalMutation();
+      // ChatGPT P1 + Gemini P1-1: explicitly verify persistence return value, reload the saved
+      // encrypted cache, decrypt with active passphrase, and confirm every recovered PAN matches
+      // its investor via panMatchesInvestor() before offering plaintext local v1 deletion.
+      const verification = await verifyEncryptedPanPersistence({
+        persistOk,
+        expectedPans: recoveredPans,
+        investors: investorsList,
+        passphrase: syncPassphraseRef.current,
+      });
+
+      if (!verification.verified) {
+        cleanupNote = ` Warning: encrypted read-back verification failed (${verification.reason ?? "unknown error"}); legacy plaintext v1 copy was preserved.`;
+      } else if (localKeysWithPans.size > 0) {
+        let removedAny = false;
+        let remainAny = false;
+        for (const k of localKeysWithPans) {
+          if (k === V1_LOCALSTORAGE_KEY && typeof window !== "undefined") {
+            const ok = window.confirm(
+              `Encrypted vault save verified for ${report.summary.recovered} PAN(s). Remove the legacy plaintext "${k}" copy from this browser now?`
+            );
+            if (ok) {
+              try {
+                localStorage.removeItem(k);
+                removedAny = true;
+              } catch {
+                remainAny = true;
+              }
+            } else {
+              remainAny = true;
+            }
+          } else {
+            remainAny = true;
+          }
+        }
+        if (removedAny && !remainAny) {
+          cleanupNote = " Legacy plaintext v1 local copy removed.";
+        } else if (remainAny) {
+          cleanupNote = " Note: a legacy plaintext v1 backup copy still remains in browser storage.";
+        }
+      }
+    }
+
+    const lockedNote =
+      cloudLockedAccounts > 0
+        ? ` ${cloudLockedAccounts} of ${cloudEncryptedAccounts} legacy v1 cloud account(s) remained locked (enter your v1 sync passcode to unlock them).`
+        : "";
+    const summary = `PAN recovery: ${report.summary.recovered} recovered, ${report.summary.alreadyPresent} already saved, ${report.summary.missing} missing, ${report.summary.invalid} invalid, ${report.summary.unmatchedOrAmbiguous} unmatched/ambiguous.${lockedNote}${cleanupNote}`;
+    setBackupStatus(summary);
+    return summary;
   };
 
   const handleImportV1Cloud = async () => {
@@ -3492,6 +3716,16 @@ export default function App({ clock }: AppProps = {}) {
         return;
       }
       engine.restoreState(migrated.snapshot);
+      const cloudRecovered = Object.entries(migrated.recoveredPans);
+      let cloudPansSaved = 0;
+      if (cloudRecovered.length > 0 && syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
+        for (const [invId, p] of cloudRecovered) {
+          engine.setInvestorPan(invId, p);
+          cloudPansSaved++;
+        }
+      } else if (cloudRecovered.length > 0) {
+        setPendingV1Pans(migrated.recoveredPans);
+      }
       const reset = getPostRestoreUiReset();
       setActiveIpoId(reset.activeIpoId);
       setSheetAppId(reset.sheetAppId);
@@ -3506,6 +3740,11 @@ export default function App({ clock }: AppProps = {}) {
       commitLocalMutation();
       setBackupStatus(
         `Imported legacy v1 cloud data: ${migrated.summary.investorsMigrated} investors, ${migrated.summary.iposMigrated} IPOs, ${migrated.summary.applicationsMigrated} apps.` +
+          (cloudPansSaved > 0
+            ? ` Saved ${cloudPansSaved} PAN(s) encrypted in vault (${migrated.panSummary.missing} missing, ${migrated.panSummary.invalid} invalid).`
+            : cloudRecovered.length > 0
+            ? ` ${cloudRecovered.length} PAN(s) ready — set a vault passphrase to store them encrypted.`
+            : "") +
           (res.lockedAccounts > 0 ? ` Warning: ${res.lockedAccounts} locked account(s) were imported without decrypted PAN / demat identifiers.` : "") +
           " Legacy Firestore documents were not modified."
       );
@@ -3530,8 +3769,48 @@ export default function App({ clock }: AppProps = {}) {
                 </button>
               ))}
             </div>
-            <label className="field-label">PAN (stored masked only{investorForm.id ? "; leave blank to keep current" : ""})</label>
-            <input className="search-input" autoCapitalize="characters" maxLength={10} value={investorForm.pan} onChange={(e) => setInvestorForm({ ...investorForm, pan: e.target.value.toUpperCase() })} placeholder="ABCDE1234F" />
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <label className="field-label" style={{ margin: 0 }}>
+                PAN (saved encrypted in your vault{investorForm.id ? "; leave blank to keep current" : ""})
+              </label>
+              {investorForm.id && engine.panVault.has(investorForm.id) && (
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span className="badge badge-green" style={{ fontSize: 11 }}>PAN saved ✓</span>
+                  <button
+                    className="btn btn-sm"
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() => {
+                      if (guardVaultLockedForEdits()) return;
+                      engine.removeInvestorPan(investorForm.id!);
+                      commitLocalMutation();
+                      notify("Removed saved PAN from vault");
+                    }}
+                  >
+                    Remove saved PAN
+                  </button>
+                </div>
+              )}
+            </div>
+            <input
+              className="search-input"
+              autoCapitalize="characters"
+              maxLength={10}
+              value={investorForm.pan}
+              onChange={(e) => setInvestorForm({ ...investorForm, pan: e.target.value.toUpperCase() })}
+              placeholder={investorForm.id && engine.panVault.has(investorForm.id) ? "Enter new PAN to replace saved PAN" : "ABCDE1234F"}
+            />
+            {normalizePan(investorForm.pan).length > 0 && syncPassphrase.length < MIN_PASSPHRASE_LENGTH && (
+              <div>
+                <label className="field-label">Set vault passphrase (min {MIN_PASSPHRASE_LENGTH} chars, required for encrypted PAN storage)</label>
+                <input
+                  type="password"
+                  className="search-input"
+                  value={investorPassphraseInput}
+                  onChange={(e) => setInvestorPassphraseInput(e.target.value)}
+                  placeholder={`Min ${MIN_PASSPHRASE_LENGTH} characters`}
+                />
+              </div>
+            )}
             <div className="field-label">Demat accounts</div>
             {investorForm.demats.map((d, i) => (
               <div key={d.id} className="form-grid-2">
@@ -3710,7 +3989,7 @@ export default function App({ clock }: AppProps = {}) {
         <button className="nav-btn" onClick={() => setAccountDrawerOpen(true)}>
           <Cloud size={16} color="#64748B" /> Backup &amp; Lock
         </button>
-        <button className="nav-btn" onClick={() => setLocked(true)}>
+        <button className="nav-btn" onClick={() => lockVaultAndWipeMemory("autolock")}>
           <ShieldCheck size={16} /> Auto-lock (5m)
         </button>
       </aside>
@@ -3929,6 +4208,59 @@ export default function App({ clock }: AppProps = {}) {
       {renderDetailDrawer()}
       {renderAccountDrawer()}
       {renderProductionSheets()}
+
+      {checkerIpoId && engine.ipos.get(checkerIpoId) && !localRestoreNeeded && (
+        <AllotmentCheckerSheet
+          ipo={engine.ipos.get(checkerIpoId)!}
+          investors={[...engine.investors.values()]}
+          applications={[...engine.applications.values()]}
+          panVault={engine.panVault}
+          signedIn={Boolean(authUser)}
+          hasPassphrase={syncPassphrase.length >= MIN_PASSPHRASE_LENGTH}
+          minPassphraseLength={MIN_PASSPHRASE_LENGTH}
+          getIdToken={async () => {
+            const token = await getFirebaseIdToken();
+            if (!token) throw new Error("Sign in with Google first.");
+            return token;
+          }}
+          onSignIn={handleGoogleSignIn}
+          onSetVaultPassphrase={handleSetVaultPassphrase}
+          onSaveSinglePan={handleSaveSinglePan}
+          onRecoverV1Pans={handleRecoverV1Pans}
+          onSaveRegistrarOverride={(ipoId, ov) => {
+            if (guardVaultLockedForEdits()) return;
+            engine.setIpoRegistrarOverride(ipoId, ov);
+            commitLocalMutation();
+          }}
+          onApplyPreview={({ rows, runId, checkedAt, registrarLabel }) => {
+            if (guardVaultLockedForEdits()) {
+              return { appliedCount: 0, skippedCount: rows.length, errors: ["Vault is locked."] };
+            }
+            const res = applyAllotmentPreviewToEngine({
+              engine,
+              rows,
+              runId,
+              checkedAt,
+              bankDate: todayDateStr(),
+              registrarLabel,
+            });
+            if (res.appliedCount > 0) {
+              commitLocalMutation();
+              notify(`Applied ${res.appliedCount} verified allotment result(s)`);
+            }
+            return res;
+          }}
+          onLogUnappliedApplication={(ipoId, investorId) => {
+            const inv = engine.investors.get(investorId);
+            setCheckerIpoId(null);
+            setActiveIpoId(ipoId);
+            setIpoSubTab("applications");
+            if (inv) setSearch(inv.fullName);
+          }}
+          onClose={() => setCheckerIpoId(null)}
+          abortRef={allotmentAbortRef}
+        />
+      )}
 
       {toast && (
         <div

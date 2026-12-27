@@ -6,7 +6,8 @@
 
 export const ALLOTMENT_WORKER_URL = "https://ipo-allotment-checker.arpitonai.workers.dev";
 export const DEFAULT_WORKER_TIMEOUT_MS = 25_000;
-export type SupportedRegistrar = "mufg" | "kfintech" | "bigshare";
+import type { IpoRecord, SupportedRegistrar } from "../engine/types";
+export type { SupportedRegistrar };
 
 export interface EncryptedAllotmentResultsFile {
   v: number;
@@ -56,6 +57,11 @@ export interface WorkerCheckRequest {
 
 export type WorkerResultStatus = "allotted" | "not_allotted" | "not_found" | "error" | "rate_limited";
 
+export interface WorkerAllotmentRecord {
+  appliedShares: number;
+  allottedShares: number;
+}
+
 export interface WorkerCheckItem {
   acctId: string;
   appId?: string;
@@ -63,6 +69,8 @@ export interface WorkerCheckItem {
   /** Allotted shares as reported by the Worker (field name "shares" in the live contract). */
   allottedShares: number;
   appliedShares: number;
+  /** Full per-application registrar records returned by the Worker (preserved for multi-bid matching). */
+  records?: WorkerAllotmentRecord[];
   error?: string;
 }
 
@@ -87,6 +95,20 @@ export interface WorkerCheckResponse {
 export interface WorkerCallOptions {
   timeoutMs?: number;
   fetchFn?: typeof fetch;
+  signal?: AbortSignal;
+}
+
+export class WorkerHttpError extends Error {
+  public readonly status: number;
+  public readonly retryAfterMs?: number;
+  public readonly permanent: boolean;
+  constructor(message: string, status: number, retryAfterMs?: number) {
+    super(message);
+    this.name = "WorkerHttpError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+    this.permanent = status === 400 || status === 401 || status === 403 || status === 404;
+  }
 }
 
 const RSA_PARAMS = { name: "RSA-OAEP", hash: "SHA-256" } as const;
@@ -325,12 +347,30 @@ export function validateWorkerResponse(path: WorkerRoute | "/ipos" | "/check", d
     if (shares === null || applied === null) {
       throw new Error(`Worker /api/check result #${idx} has an invalid share count.`);
     }
+    let records: WorkerAllotmentRecord[] | undefined;
+    if (Array.isArray(r.records)) {
+      records = [];
+      for (let j = 0; j < r.records.length; j++) {
+        const rec = r.records[j];
+        if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
+          throw new Error(`Worker /api/check result #${idx} record #${j} must be an object.`);
+        }
+        const recObj = rec as Record<string, unknown>;
+        const recApplied = nonNegInt(recObj.appliedShares);
+        const recAllotted = nonNegInt(recObj.allottedShares);
+        if (recApplied === null || recAllotted === null) {
+          throw new Error(`Worker /api/check result #${idx} record #${j} has an invalid share count.`);
+        }
+        records.push({ appliedShares: recApplied, allottedShares: recAllotted });
+      }
+    }
     return {
       acctId: r.acctId === undefined || r.acctId === null ? "" : String(r.acctId),
       appId: r.appId === undefined || r.appId === null ? undefined : String(r.appId),
       status: r.status as WorkerResultStatus,
       allottedShares: shares,
       appliedShares: applied,
+      ...(records ? { records } : {}),
       error: typeof r.error === "string" ? redactPanFromText(r.error) : undefined,
     };
   });
@@ -351,7 +391,22 @@ export async function callAllotmentWorker(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
   const fetchFn = options?.fetchFn ?? fetch;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const extSignal = options?.signal;
+  const onExtAbort = () => controller.abort();
+  if (extSignal) {
+    if (extSignal.aborted) {
+      clearTimeout(timer);
+      const e = new Error("Allotment check cancelled.");
+      e.name = "AbortError";
+      throw e;
+    }
+    extSignal.addEventListener("abort", onExtAbort, { once: true });
+  }
 
   try {
     const resp = await fetchFn(ALLOTMENT_WORKER_URL + route, {
@@ -366,17 +421,35 @@ export async function callAllotmentWorker(
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       const rawMsg = (data as { error?: string })?.error || `Worker HTTP ${resp.status}`;
-      throw new Error(redactPanFromText(rawMsg));
+      let retryAfterMs: number | undefined;
+      const raHeader = resp.headers?.get?.("Retry-After") ?? (data as { retryAfter?: unknown })?.retryAfter;
+      if (raHeader !== undefined && raHeader !== null && String(raHeader).trim() !== "") {
+        const secs = Number(raHeader);
+        if (Number.isFinite(secs) && secs >= 0) {
+          retryAfterMs = Math.round(secs * 1000);
+        } else {
+          const dt = Date.parse(String(raHeader));
+          if (Number.isFinite(dt)) retryAfterMs = Math.max(0, dt - Date.now());
+        }
+      }
+      throw new WorkerHttpError(redactPanFromText(rawMsg), resp.status, retryAfterMs);
     }
     return validateWorkerResponse(route, data);
   } catch (err: unknown) {
+    if (err instanceof WorkerHttpError) throw err;
     if (err instanceof Error && err.name === "AbortError") {
+      if (extSignal?.aborted && !timedOut) {
+        const e = new Error("Allotment check cancelled.");
+        e.name = "AbortError";
+        throw e;
+      }
       throw new Error(`Allotment Worker request timed out after ${timeoutMs}ms.`);
     }
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(redactPanFromText(msg));
   } finally {
     clearTimeout(timer);
+    if (extSignal) extSignal.removeEventListener("abort", onExtAbort);
   }
 }
 
@@ -461,4 +534,29 @@ export function publishedEntryMatchesIpo(
   const candidates = [entry.ipo, entry.symbol].map((v) => normalizeIpoToken(v)).filter((v) => v.length > 0);
   if (candidates.length === 0) return false;
   return candidates.some((c) => targets.has(c));
+}
+
+/**
+ * Stable identity fingerprint for an IPO record used to validate remembered registrar overrides.
+ * Changes to liveId, name, openDate, or registrar automatically invalidate a stale override (ChatGPT Q3).
+ */
+export function computeIpoIdentity(
+  ipo: Pick<IpoRecord, "id" | "liveId" | "name" | "openDate" | "registrar">
+): string {
+  const key = ipo.liveId ? `live:${ipo.liveId.trim()}` : `name:${normalizeIpoToken(ipo.name)}|open:${ipo.openDate}`;
+  const reg = detectWorkerRegistrar(ipo.registrar) || ipo.registrar.trim().toLowerCase();
+  return `${key}|reg:${reg}`;
+}
+
+/**
+ * Returns true only if the remembered registrarOverride still matches the IPO's current identity
+ * and registrar (ChatGPT Q3 + Gemini Q3).
+ */
+export function isRegistrarOverrideValid(ipo: IpoRecord): boolean {
+  const ov = ipo.registrarOverride;
+  if (!ov || !ov.companyId || !ov.registrar || !ov.ipoIdentity) return false;
+  if (ov.ipoIdentity !== computeIpoIdentity(ipo)) return false;
+  const detected = detectWorkerRegistrar(ipo.registrar);
+  if (detected && detected !== ov.registrar) return false;
+  return true;
 }
