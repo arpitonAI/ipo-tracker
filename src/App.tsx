@@ -61,6 +61,9 @@ import {
   planPushRevisions,
   readLocalVaultKey,
   shouldFlushOutboxOnStartup,
+  canPersistLocalSnapshot,
+  canRunAutomaticFeedRefresh,
+  outboxFlushLeavesDirty,
 } from "./services/localState";
 import { readV1CloudDatabase, V1_CLOUD_BACKUP_PRESERVE_KEY } from "./services/v1CloudImport";
 import {
@@ -71,6 +74,8 @@ import {
   loadDeviceResultsPrivateKey,
   type WorkerCheckResponse,
   type WorkerIposResponse,
+  mapWorkerAllotmentResult,
+  publishedEntryMatchesIpo,
 } from "./services/allotmentFeed";
 import { getFirebaseIdToken, sha256Hex } from "./services/firebaseSync";
 import type { User } from "firebase/auth";
@@ -198,6 +203,21 @@ export default function App({ clock }: AppProps = {}) {
    * never loses edits. baseRevision (last cloud-confirmed revision) is never advanced here.
    */
   const commitLocalMutation = () => {
+    // Pass 4 (ChatGPT P0): never replace the saved local vault while the startup restore is still
+    // pending or a passphrase-locked local vault is waiting to be unlocked.
+    if (
+      !canPersistLocalSnapshot({
+        restoreState: localRestoreStateRef.current,
+        restoreNeeded: localRestoreNeededRef.current,
+      })
+    ) {
+      engine.syncTimelineEstimates(nowIso());
+      setTick((t) => t + 1);
+      setLocalPersistWarning(
+        "Saved data on this device has not been restored yet. Restore it (enter the vault passphrase) before making changes, so the saved copy is not overwritten."
+      );
+      return;
+    }
     engine.syncTimelineEstimates(nowIso());
     setTick((t) => t + 1);
     setHasUserData(true);
@@ -266,7 +286,15 @@ export default function App({ clock }: AppProps = {}) {
   const syncPassphraseRef = useRef("");
   const persistChainRef = useRef<Promise<void>>(Promise.resolve());
   const localRestoreStateRef = useRef<"pending" | "done">("pending");
-  const [localRestoreNeeded, setLocalRestoreNeeded] = useState(false);
+  const [localRestoreNeeded, setLocalRestoreNeededState] = useState(false);
+  const localRestoreNeededRef = useRef(false);
+  const setLocalRestoreNeeded = (needed: boolean) => {
+    localRestoreNeededRef.current = needed;
+    setLocalRestoreNeededState(needed);
+  };
+  // Incremented whenever startup local restore finishes, so gated startup work (feed refresh) can run.
+  const [localRestoreTick, setLocalRestoreTick] = useState(0);
+  const startupFeedStartedRef = useRef(false);
   const [localRestorePassphrase, setLocalRestorePassphrase] = useState("");
   const [localRestoreError, setLocalRestoreError] = useState<string | null>(null);
   const [localPersistWarning, setLocalPersistWarning] = useState<string | null>(null);
@@ -631,7 +659,7 @@ export default function App({ clock }: AppProps = {}) {
         (docData) => {
           setCloudVaultDoc(docData);
           // Never let a cloud pull race ahead of restoring the persisted local snapshot.
-          if (localRestoreStateRef.current !== "done") return;
+          if (localRestoreStateRef.current !== "done" || localRestoreNeededRef.current) return;
           const decision = evaluateSyncAction(
             {
               hasLocalData: hasUserData || engine.applications.size > 0 || engine.investors.size > 0,
@@ -697,25 +725,38 @@ export default function App({ clock }: AppProps = {}) {
     return () => {
       if (unsubVault) unsubVault();
     };
-  }, [authUser, hasUserData, localBaseRevision, localDirty, syncPassphrase, deviceId, localRestoreNeeded]);
+  }, [authUser, hasUserData, localBaseRevision, localDirty, syncPassphrase, deviceId, localRestoreNeeded, localRestoreTick]);
 
   // Auto-flush offline outbox whenever connectivity returns
   useEffect(() => {
     if (!authUser) return;
+    // Pass 4: never flush (and never rewrite the local cache) before the saved local vault is restored.
+    if (localRestoreStateRef.current !== "done" || localRestoreNeededRef.current) return;
     const onOnline = () => {
       void flushOfflineOutbox(authUser.uid)
         .then((res) => {
           if (res.flushed && res.revision !== undefined) {
             updateBaseRevision(res.revision);
-            // Edits made after the queued snapshot keep the device dirty.
+            // Pass 4 (Gemini P0-5): compare payload checksums, not revisions. Offline edits made after
+            // the queued item keep the same revision, so a revision comparison would drop them.
             const cached = loadLocalEncryptedCache();
-            const stillDirty = Boolean(cached && cached.dirty && cached.revision > res.revision);
+            const stillDirty = outboxFlushLeavesDirty({
+              cachedChecksumSha256: cached?.checksumSha256 ?? null,
+              flushedChecksumSha256: res.checksumSha256 ?? null,
+            });
             updateDirty(stillDirty);
             if (cached && !stillDirty) {
               saveLocalEncryptedCache({ ...cached, revision: res.revision, baseRevision: res.revision, dirty: false });
+            } else if (cached && stillDirty) {
+              // Keep the newer local payload; only record the newly confirmed cloud base revision.
+              saveLocalEncryptedCache({ ...cached, baseRevision: res.revision, dirty: true });
             }
-            setSyncStatus("synced");
-            setSyncMessage(`Flushed offline changes to cloud (rev ${res.revision}).`);
+            setSyncStatus(stillDirty ? "pending_offline" : "synced");
+            setSyncMessage(
+              stillDirty
+                ? `Flushed queued offline changes to cloud (rev ${res.revision}). More local edits waiting to sync.`
+                : `Flushed offline changes to cloud (rev ${res.revision}).`
+            );
           }
         })
         .catch((err) => {
@@ -743,9 +784,9 @@ export default function App({ clock }: AppProps = {}) {
       onOnline();
     }
     return () => window.removeEventListener("online", onOnline);
-  }, [authUser]);
+  }, [authUser, localRestoreNeeded, localRestoreTick]);
 
-  // Load live NSE IPO feed non-destructively on mount
+  // Load live NSE IPO feed non-destructively (only after the local vault restore has finished)
   const handleRefreshLiveFeed = async () => {
     try {
       const feed = await fetchLiveIpoFeed(import.meta.env.BASE_URL);
@@ -757,8 +798,11 @@ export default function App({ clock }: AppProps = {}) {
           return [...byId.values()];
         });
       }
-      if (res.added + res.updated > 0) commitLocalMutation();
-      else refresh();
+      // Pass 4 (Gemini P0-2): a public NSE feed refresh is not a user edit. Never mark the device
+      // dirty / hasUserData and never rewrite the local vault because of it (prevents false conflicts
+      // on fresh devices and dirty flags on every launch). Feed IPOs are re-merged on every launch;
+      // they are persisted together with the next explicit user change.
+      refresh();
       setFeedMessage(
         `Live NSE feed synced: +${res.added} new, ${res.updated} updated (${res.skippedVerified} verified kept).${res.generated ? " Updated " + res.generated.slice(0, 10) : ""}`
       );
@@ -767,8 +811,23 @@ export default function App({ clock }: AppProps = {}) {
     }
   };
 
+  // Pass 4 (ChatGPT P0 + Gemini P0-2): the automatic startup feed refresh runs only after the local
+  // vault restore has completed, and never while a passphrase-locked vault is awaiting unlock.
   useEffect(() => {
+    if (startupFeedStartedRef.current) return;
+    if (
+      !canRunAutomaticFeedRefresh({
+        restoreState: localRestoreStateRef.current,
+        restoreNeeded: localRestoreNeededRef.current,
+      })
+    ) {
+      return;
+    }
+    startupFeedStartedRef.current = true;
     void handleRefreshLiveFeed();
+  }, [localRestoreNeeded, localRestoreTick]);
+
+  useEffect(() => {
     // Restore the actual persisted local snapshot (not just metadata) before any cloud sync decision.
     const cached = loadLocalEncryptedCache();
     if (cached) {
@@ -781,10 +840,11 @@ export default function App({ clock }: AppProps = {}) {
             engine.restoreState(snap);
             setHasUserData(true);
             localRestoreStateRef.current = "done";
+            setLocalRestoreTick((t) => t + 1);
             refresh();
           })
           .catch(() => {
-            localRestoreStateRef.current = "done";
+            // Stays "pending": the saved vault is unresolved until the user restores it.
             setLocalRestoreNeeded(true);
             setLocalRestoreError("Saved data on this device could not be decrypted automatically. Enter your vault passphrase to restore it.");
           });
@@ -793,6 +853,7 @@ export default function App({ clock }: AppProps = {}) {
       }
     } else {
       localRestoreStateRef.current = "done";
+      setLocalRestoreTick((t) => t + 1);
     }
   }, []);
 
@@ -826,6 +887,7 @@ export default function App({ clock }: AppProps = {}) {
     if (!cached) {
       setLocalRestoreNeeded(false);
       localRestoreStateRef.current = "done";
+      setLocalRestoreTick((t) => t + 1);
       return;
     }
     try {
@@ -842,6 +904,7 @@ export default function App({ clock }: AppProps = {}) {
         syncPassphraseRef.current = localRestorePassphrase;
       }
       setLocalRestorePassphrase("");
+      setLocalRestoreTick((t) => t + 1);
       refresh();
       notify(`Restored saved data from this device: ${engine.applications.size} applications, ${engine.investors.size} investors.`);
     } catch {
@@ -1035,7 +1098,16 @@ export default function App({ clock }: AppProps = {}) {
       const parsed = JSON.parse(raw);
       const res = migrateV1ToV2(parsed, nowIso());
       // Non-destructive: preserve untouched v1 snapshot before switching!
-      localStorage.setItem(V1_BACKUP_PRESERVE_KEY, res.rawV1Preserved);
+      // Pass 4 (Gemini P1-3): if the preservation copy cannot be written, abort before migrating.
+      try {
+        localStorage.setItem(V1_BACKUP_PRESERVE_KEY, res.rawV1Preserved);
+      } catch {
+        setBackupStatus(
+          "Migration stopped: the original v1 backup could not be preserved on this device (browser storage full or unavailable). Nothing was changed. Export your v1 data manually, free some storage, and try again.",
+          true
+        );
+        return;
+      }
       engine.restoreState(res.snapshot);
       const reset = getPostRestoreUiReset();
       setActiveIpoId(reset.activeIpoId);
@@ -1323,18 +1395,31 @@ export default function App({ clock }: AppProps = {}) {
                     {(["shareholder", "employee", "policyholder"] as ApplicationCategory[]).map((q) => {
                       const on = (extraQuotas[activeIpo.id] ?? []).includes(q) || (q === "shareholder" ? activeIpo.quotas.shareholder.enabled : q === "employee" ? activeIpo.quotas.employee.enabled : activeIpo.quotas.policyholder.enabled);
                       return (
-                        <button key={q} className={`pill ${on ? "active" : ""}`} onClick={() => {
-                          setExtraQuotas((prev) => {
-                            const cur = prev[activeIpo.id] ?? [];
-                            const next = cur.includes(q) ? cur.filter((x) => x !== q) : [...cur, q];
-                            return { ...prev, [activeIpo.id]: next };
-                          });
+                        <button key={q} className={`pill ${on ? "active" : ""}`} aria-pressed={on} onClick={() => {
+                          // Pass 4: quotas toggle both ON and OFF.
+                          const quotaKey = q as "shareholder" | "employee" | "policyholder";
                           const ipo = engine.ipos.get(activeIpo.id);
-                          if (ipo && q in ipo.quotas) {
-                            ipo.quotas[q as "shareholder" | "employee" | "policyholder"].enabled = true;
-                            commitLocalMutation();
+                          if (on) {
+                            setExtraQuotas((prev) => {
+                              const cur = prev[activeIpo.id] ?? [];
+                              return { ...prev, [activeIpo.id]: cur.filter((x) => x !== q) };
+                            });
+                            if (ipo && ipo.quotas[quotaKey].enabled) {
+                              ipo.quotas[quotaKey].enabled = false;
+                              commitLocalMutation();
+                            }
+                            if (draftCategory === q) setDraftCategory("retail");
+                          } else {
+                            setExtraQuotas((prev) => {
+                              const cur = prev[activeIpo.id] ?? [];
+                              return { ...prev, [activeIpo.id]: cur.includes(q) ? cur : [...cur, q] };
+                            });
+                            if (ipo && !ipo.quotas[quotaKey].enabled) {
+                              ipo.quotas[quotaKey].enabled = true;
+                              commitLocalMutation();
+                            }
+                            setDraftCategory(q);
                           }
-                          setDraftCategory(q);
                         }}>
                           {q[0]!.toUpperCase() + q.slice(1)} quota
                         </button>
@@ -1927,15 +2012,18 @@ export default function App({ clock }: AppProps = {}) {
     const autoSettledGlobal = allApps
       .map((app) => ({ app, pos: engine.computePosition(app.id, nowIso()) }))
       .filter(({ pos }) => pos.timelineAutoDebitedPaisa > 0 || pos.timelineAutoReleasedPaisa > 0);
+    // Pass 4 (Gemini P1-5): the bank-action card is hidden entirely when nothing needs action.
+    const bankActionApps = allApps.filter((a) => {
+      const pos = engine.computePosition(a.id, nowIso());
+      return pos.plannedAmountPaisa > 0 || !a.submitted || (pos.confirmedBlockedPaisa === 0 && pos.plannedAmountPaisa > 0);
+    });
 
     return (
       <div className="content">
+        {bankActionApps.length > 0 && (
         <div className="card form-stack">
           <div style={{ fontSize: 14, fontWeight: 700 }}>Applications needing bank action</div>
-          {allApps.filter((a) => {
-            const pos = engine.computePosition(a.id, nowIso());
-            return pos.plannedAmountPaisa > 0 || !a.submitted || (pos.confirmedBlockedPaisa === 0 && pos.plannedAmountPaisa > 0);
-          }).slice(0, 40).map((app) => {
+          {bankActionApps.slice(0, 40).map((app) => {
             const pos = engine.computePosition(app.id, nowIso());
             return (
               <div key={app.id} className="row-item">
@@ -1955,6 +2043,7 @@ export default function App({ clock }: AppProps = {}) {
             );
           })}
         </div>
+        )}
 
         <div className="card">
           <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>Capital Reconciliation Breakdown</div>
@@ -2846,7 +2935,9 @@ export default function App({ clock }: AppProps = {}) {
       lowerRs: String(ipo.lowerBandPaisa / 100),
       upperRs: String(ipo.upperBandPaisa / 100),
       lotSize: String(ipo.lotSize),
-      finalRs: String((ipo.finalIssuePricePaisa ?? ipo.upperBandPaisa) / 100),
+      // Pass 4 (Gemini P1-2): leave blank when no explicit final price exists, so unrelated edits
+      // never save an accidental final-price override equal to the upper band.
+      finalRs: ipo.finalIssuePricePaisa === null ? "" : String(ipo.finalIssuePricePaisa / 100),
       registrar: ipo.registrar,
       shareholder: ipo.quotas.shareholder.enabled,
       employee: ipo.quotas.employee.enabled,
@@ -2873,11 +2964,46 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     const disc = (v: string) => parseRupeeInputToPaisa(v || "0") ?? 0;
+    // Pass 4 (Gemini P1-2): validate discounts and final price BEFORE mutating anything.
+    const quotaInputs = [
+      { key: "shareholder", label: "Shareholder", enabled: ipoForm.shareholder, discount: disc(ipoForm.shareholderDiscRs) },
+      { key: "employee", label: "Employee", enabled: ipoForm.employee, discount: disc(ipoForm.employeeDiscRs) },
+      { key: "policyholder", label: "Policyholder", enabled: ipoForm.policyholder, discount: disc(ipoForm.policyholderDiscRs) },
+    ];
+    for (const q of quotaInputs) {
+      if (!Number.isSafeInteger(q.discount) || q.discount < 0) {
+        setIpoFormError(`${q.label} discount must be ₹0 or more.`);
+        return;
+      }
+      if (q.enabled && q.discount >= upper) {
+        setIpoFormError(`${q.label} discount (${formatINR(q.discount)}) must be less than the upper band (${formatINR(upper)}).`);
+        return;
+      }
+    }
+    const finalText = ipoForm.finalRs.trim();
+    const finalPx = finalText ? parseRupeeInputToPaisa(finalText) : null;
+    if (finalText && (finalPx === null || finalPx <= 0)) {
+      setIpoFormError("Final issue price must be a positive amount, or left blank to use the upper band.");
+      return;
+    }
+    if (finalPx !== null) {
+      const maxEnabledDiscount = Math.max(0, ...quotaInputs.filter((q) => q.enabled).map((q) => q.discount));
+      if (finalPx <= maxEnabledDiscount) {
+        setIpoFormError(`Final issue price (${formatINR(finalPx)}) must be greater than the largest enabled quota discount (${formatINR(maxEnabledDiscount)}).`);
+        return;
+      }
+      if (finalPx > upper) {
+        setIpoFormError(`Final issue price (${formatINR(finalPx)}) cannot be above the upper band (${formatINR(upper)}).`);
+        return;
+      }
+    }
     const unlock = ipoForm.unlockLocal.length === 16 ? ipoForm.unlockLocal + ":00+05:30" : ipoForm.unlockLocal;
     try {
+      let savedIpoId: string;
       if (!ipoForm.id) {
+        savedIpoId = newId("IPO");
         engine.addIpo({
-          id: newId("IPO"),
+          id: savedIpoId,
           name,
           board: ipoForm.board,
           status: ipoForm.closeDate < todayDateStr() ? "closed" : "open",
@@ -2906,6 +3032,7 @@ export default function App({ clock }: AppProps = {}) {
       } else {
         const ipo = engine.ipos.get(ipoForm.id);
         if (!ipo) throw new Error("IPO not found.");
+        savedIpoId = ipo.id;
         const hasApps = [...engine.applications.values()].some((a) => a.ipoId === ipo.id);
         ipo.name = name;
         ipo.registrar = ipoForm.registrar.trim() || ipo.registrar;
@@ -2936,17 +3063,11 @@ export default function App({ clock }: AppProps = {}) {
             changedAt: nowIso(),
           });
         }
-        const finalPx = parseRupeeInputToPaisa(ipoForm.finalRs);
-        if (finalPx && finalPx > 0 && finalPx !== ipo.finalIssuePricePaisa) {
-          engine.setFinalIssuePrice(ipo.id, finalPx, "Final issue price set in IPO terms");
-        }
       }
-      if (!ipoForm.id) {
-        const created = [...engine.ipos.values()].find((i) => i.name === name);
-        const finalPx = parseRupeeInputToPaisa(ipoForm.finalRs);
-        if (created && finalPx && finalPx > 0 && finalPx !== created.upperBandPaisa) {
-          engine.setFinalIssuePrice(created.id, finalPx, "Final issue price set when IPO was added");
-        }
+      // Look the saved IPO up by its id (never by name: names are not unique).
+      const saved = engine.ipos.get(savedIpoId);
+      if (saved && finalPx !== null && finalPx !== saved.finalIssuePricePaisa) {
+        engine.setFinalIssuePrice(saved.id, finalPx, "Final issue price set in IPO terms");
       }
       setIpoForm(null);
       commitLocalMutation();
@@ -3029,15 +3150,27 @@ export default function App({ clock }: AppProps = {}) {
       const enc = await fetchEncryptedResultsFile(import.meta.env.BASE_URL);
       const dec = await decryptPublishedResults(enc, key);
       const ipo = engine.ipos.get(ipoId);
+      if (!ipo) throw new Error("IPO not found.");
       let applied = 0;
+      let skippedOtherIpo = 0;
+      let skippedUnmatched = 0;
       for (const entry of dec.results) {
+        // Pass 4 (Gemini P0-4): the published file holds results for many IPOs. Only entries that
+        // belong to the selected IPO may be applied; everything else is skipped and counted.
+        if (!publishedEntryMatchesIpo(entry, ipo)) {
+          skippedOtherIpo++;
+          continue;
+        }
         const app = [...engine.applications.values()].find(
           (a) =>
             a.ipoId === ipoId &&
             (a.snapshot.investorFullName.toLowerCase() === entry.account.toLowerCase() ||
               a.investorId === entry.account)
         );
-        if (!app || !ipo) continue;
+        if (!app) {
+          skippedUnmatched++;
+          continue;
+        }
         if (entry.status === "Awaiting") continue;
         const status: AllotmentStatus = entry.status === "Allotted" ? ((entry.shares ?? 0) < app.snapshot.sharesApplied && (entry.shares ?? 0) > 0 ? "partial" : "allotted") : "not_allotted";
         try {
@@ -3057,8 +3190,13 @@ export default function App({ clock }: AppProps = {}) {
           /* keep going; individual rule failures are reported in the summary */
         }
       }
-      commitLocalMutation();
-      setAllotmentCheckMsg(`Imported published results for ${applied} application(s).`);
+      if (applied > 0) commitLocalMutation();
+      else refresh();
+      setAllotmentCheckMsg(
+        `Imported published results for ${applied} application(s) in ${ipo.name}. Skipped ${skippedOtherIpo} entr${skippedOtherIpo === 1 ? "y" : "ies"} belonging to other IPOs` +
+          (skippedUnmatched > 0 ? ` and ${skippedUnmatched} entr${skippedUnmatched === 1 ? "y" : "ies"} with no matching application` : "") +
+          "."
+      );
     } catch (err) {
       setAllotmentCheckMsg(err instanceof Error ? err.message : "Could not import published results.");
     } finally {
@@ -3093,8 +3231,15 @@ export default function App({ clock }: AppProps = {}) {
         { registrar, ipoName: ipo.name, symbol: ipo.liveId || "" },
         token
       )) as WorkerIposResponse;
-      const companyId = list.matchedCompany?.id;
+      // Pass 4 (Gemini P0-3): if the registrar list has no matching company, stop before /api/check.
+      if (!list.matchedCompany) {
+        setAllotmentCheckMsg(`"${ipo.name}" was not found on the registrar's IPO list yet. No allotment results were recorded.`);
+        return;
+      }
+      const companyId = list.matchedCompany.id;
       let recorded = 0;
+      let needsCheck = 0;
+      let unavailable = 0;
       for (let i = 0; i < items.length; i += 10) {
         const chunk = items.slice(i, i + 10);
         const res = (await callAllotmentWorker(
@@ -3105,34 +3250,35 @@ export default function App({ clock }: AppProps = {}) {
         for (const r of res.results) {
           const app = engine.applications.get(r.appId || "") ?? apps.find((a) => a.investorId === r.acctId);
           if (!app) continue;
-          if (r.status === "rate_limited" || r.status === "error") continue;
-          const status: AllotmentStatus =
-            r.status === "allotted"
-              ? r.allottedShares > 0 && r.allottedShares < app.snapshot.sharesApplied
-                ? "partial"
-                : "allotted"
-              : "not_allotted";
+          // Pass 4 (Gemini P0-3): not_found -> verification_required (never not_allotted);
+          // rate_limited / error -> error_unavailable. Neither releases blocked capital.
+          const mapped = mapWorkerAllotmentResult(r.status, r.allottedShares, app.snapshot.sharesApplied);
           try {
-            if (!app.submitted) engine.submitApplication(app.id, nowIso());
+            if (mapped.provenance === "registrar_verified" && !app.submitted) engine.submitApplication(app.id, nowIso());
             engine.recordAllotmentCheck({
               applicationId: app.id,
               checkedAt: nowIso(),
               bankDate: todayDateStr(),
-              status,
-              allottedShares: status === "not_allotted" ? 0 : r.allottedShares,
-              provenance: "registrar_verified",
-              idempotencyKey: `worker-${app.id}-${r.status}-${r.allottedShares}`,
-              rawNote: "Live registrar check",
+              status: mapped.status,
+              allottedShares: mapped.allottedShares,
+              provenance: mapped.provenance,
+              idempotencyKey: `worker-${app.id}-${r.status}-${mapped.status}-${mapped.allottedShares}-${engine.getAllotmentHistory(app.id).length}`,
+              rawNote: mapped.note,
             });
-            recorded++;
+            if (mapped.status === "verification_required") needsCheck++;
+            else if (mapped.status === "error_unavailable") unavailable++;
+            else recorded++;
           } catch {
             /* rule rejection: leave for manual review */
+            unavailable++;
           }
         }
       }
       setEphemeralPans({});
       commitLocalMutation();
-      setAllotmentCheckMsg(`Live check recorded ${recorded} result(s).`);
+      setAllotmentCheckMsg(
+        `Live check: ${recorded} result(s) recorded, ${needsCheck} need manual verification (no registrar record found), ${unavailable} unavailable (rate-limited or registrar error; blocked capital unchanged).`
+      );
     } catch (err) {
       setAllotmentCheckMsg(err instanceof Error ? err.message : "Live allotment check failed.");
     } finally {
@@ -3151,6 +3297,23 @@ export default function App({ clock }: AppProps = {}) {
         setBackupStatus("No legacy v1 cloud data found for this account.", true);
         return;
       }
+      // Pass 4 (Gemini P1-3): never silently import locked accounts as blank-identifier placeholders.
+      if (res.lockedAccounts > 0) {
+        const proceed =
+          typeof window !== "undefined" &&
+          window.confirm(
+            `${res.lockedAccounts} legacy account(s) are locked${res.hasVault ? " by the v1 sync passcode" : ""} and would be imported without their PAN / demat identifiers. ` +
+              (v1CloudPasscode ? "The entered v1 passcode did not unlock them. " : "Enter the v1 sync passcode first to decrypt them. ") +
+              "Import anyway with blank identifiers?"
+          );
+        if (!proceed) {
+          setBackupStatus(
+            `Legacy cloud import paused: ${res.lockedAccounts} account(s) are locked. Enter the v1 sync passcode and import again. Nothing was changed.`,
+            true
+          );
+          return;
+        }
+      }
       const migrated = migrateV1ToV2(res.db, nowIso());
       // Preserve legacy cloud data locally without plaintext identifiers.
       const safePreserve = JSON.stringify({
@@ -3159,14 +3322,31 @@ export default function App({ clock }: AppProps = {}) {
         apps: res.db.apps,
         prefs: res.db.prefs ?? [],
       });
-      localStorage.setItem(V1_CLOUD_BACKUP_PRESERVE_KEY, safePreserve);
+      try {
+        localStorage.setItem(V1_CLOUD_BACKUP_PRESERVE_KEY, safePreserve);
+      } catch {
+        setBackupStatus(
+          "Legacy cloud import stopped: the legacy backup copy could not be preserved on this device (browser storage full or unavailable). Nothing was changed.",
+          true
+        );
+        return;
+      }
       engine.restoreState(migrated.snapshot);
+      const reset = getPostRestoreUiReset();
+      setActiveIpoId(reset.activeIpoId);
+      setSheetAppId(reset.sheetAppId);
+      setDetailAppId(reset.detailAppId);
+      setBulkDelayError(reset.bulkDelayError);
+      setSelectedIds(reset.selectedIds);
+      setSelectMode(reset.selectMode);
+      setSummarySheetOpen(reset.summarySheetOpen);
+      setPlanErrors(reset.planErrors);
       setHasV1LocalData(false);
       setV1CloudPasscode("");
       commitLocalMutation();
       setBackupStatus(
         `Imported legacy v1 cloud data: ${migrated.summary.investorsMigrated} investors, ${migrated.summary.iposMigrated} IPOs, ${migrated.summary.applicationsMigrated} apps.` +
-          (res.lockedAccounts > 0 ? ` ${res.lockedAccounts} account(s) stayed locked (enter the v1 sync passcode to decrypt identifiers).` : "") +
+          (res.lockedAccounts > 0 ? ` Warning: ${res.lockedAccounts} locked account(s) were imported without decrypted PAN / demat identifiers.` : "") +
           " Legacy Firestore documents were not modified."
       );
     } catch (err) {
@@ -3271,7 +3451,7 @@ export default function App({ clock }: AppProps = {}) {
               <label className="field-label">Lower band ₹<input className="search-input" value={ipoForm.lowerRs} onChange={(e) => setIpoForm({ ...ipoForm, lowerRs: e.target.value })} /></label>
               <label className="field-label">Upper band ₹<input className="search-input" value={ipoForm.upperRs} onChange={(e) => setIpoForm({ ...ipoForm, upperRs: e.target.value })} /></label>
               <label className="field-label">Lot size<input className="search-input" value={ipoForm.lotSize} onChange={(e) => setIpoForm({ ...ipoForm, lotSize: e.target.value })} /></label>
-              <label className="field-label">Final price ₹ (defaults to upper band)<input className="search-input" value={ipoForm.finalRs} onChange={(e) => setIpoForm({ ...ipoForm, finalRs: e.target.value })} /></label>
+              <label className="field-label">Final price ₹ (defaults to upper band)<input className="search-input" value={ipoForm.finalRs} placeholder={ipoForm.upperRs ? `Upper band (₹${ipoForm.upperRs})` : "Upper band"} onChange={(e) => setIpoForm({ ...ipoForm, finalRs: e.target.value })} /></label>
             </div>
             <label className="field-label">Registrar</label>
             <input className="search-input" value={ipoForm.registrar} onChange={(e) => setIpoForm({ ...ipoForm, registrar: e.target.value })} />

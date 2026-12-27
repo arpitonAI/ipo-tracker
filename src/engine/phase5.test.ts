@@ -282,7 +282,7 @@ describe("Phase 5 Multi-Device Encrypted Sync, Conflict Guard & Offline Outbox",
       },
       storage
     );
-    expect(flushRes).toEqual({ flushed: true, revision: 7 });
+    expect(flushRes).toMatchObject({ flushed: true, revision: 7 });
     expect(uploaded).toHaveLength(1);
     expect(loadOfflineOutbox(storage)).toBeNull();
   });
@@ -1042,5 +1042,298 @@ describe("Phase 5 Pass 3 Remediation", () => {
     expect(smeRes.summary.applicationsMigrated).toBe(1);
     expect(smeRes.snapshot.applications[0]!.category).toBe("sme_individual");
     expect(smeRes.snapshot.ipos[0]!.openDate < "2025-07-01").toBe(true);
+  });
+});
+
+
+describe("Phase 5 Pass 4 Final Pre-Launch Polish", () => {
+  it("#115 startup IPO feed refresh is gated until local vault restore completes; locked vault untouched; no-op feed refresh never dirties", async () => {
+    const ls = await import("../services/localState");
+    expect(ls.canRunAutomaticFeedRefresh({ restoreState: "pending", restoreNeeded: false })).toBe(false);
+    expect(ls.canRunAutomaticFeedRefresh({ restoreState: "pending", restoreNeeded: true })).toBe(false);
+    expect(ls.canRunAutomaticFeedRefresh({ restoreState: "done", restoreNeeded: true })).toBe(false);
+    expect(ls.canRunAutomaticFeedRefresh({ restoreState: "done", restoreNeeded: false })).toBe(true);
+    expect(ls.canPersistLocalSnapshot({ restoreState: "pending", restoreNeeded: true })).toBe(false);
+    expect(ls.canPersistLocalSnapshot({ restoreState: "done", restoreNeeded: false })).toBe(true);
+
+    const fs = await import("node:fs");
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    // The mount restore effect no longer kicks off the feed directly.
+    expect(appSrc).not.toMatch(/useEffect\(\(\) => \{\s*void handleRefreshLiveFeed\(\);/);
+    expect(appSrc).toContain("startupFeedStartedRef.current = true;");
+    // Feed refresh never commits a local mutation.
+    const feedStart = appSrc.indexOf("const handleRefreshLiveFeed = async ()");
+    const feedEnd = appSrc.indexOf("startupFeedStartedRef", feedStart);
+    const feedBody = appSrc.slice(feedStart, feedEnd);
+    expect(feedBody).not.toContain("commitLocalMutation()");
+    expect(feedBody).toContain("refresh();");
+    // Persistence is refused while restore is unresolved.
+    expect(appSrc).toContain("canPersistLocalSnapshot({");
+
+    // Passphrase-locked dirty cache with investors, applications and ledger events.
+    const seeded = createSeededEngine();
+    const snapshot = seeded.exportState();
+    expect(snapshot.investors.length).toBeGreaterThan(0);
+    expect(snapshot.applications.length).toBeGreaterThan(0);
+    const pass = "fictional-passphrase-pass4";
+    const storage = makeMemoryStorage();
+    const enc = await ls.encryptSnapshotForLocalCache(snapshot, pass, PROTOTYPE_NOW_ISO);
+    const { saveLocalEncryptedCache, loadLocalEncryptedCache } = await import("../services/firebaseSync");
+    saveLocalEncryptedCache(
+      { revision: 3, baseRevision: 3, dirty: true, deviceId: "dev-pass4", updatedAt: PROTOTYPE_NOW_ISO, ...enc },
+      storage
+    );
+    const before = JSON.stringify(loadLocalEncryptedCache(storage));
+
+    // Startup: cache detected, passphrase required -> restore pending + needed.
+    let restoreState: "pending" | "done" = "pending";
+    let restoreNeeded = true;
+    // Live feed completes before the user enters the passphrase.
+    const feed = { generated: PROTOTYPE_NOW_ISO, ipos: [] } as unknown as RawLiveIpoFeed;
+    const fresh = new CapitalLedgerEngine();
+    mergeLiveFeedIntoEngine(fresh, feed, PROTOTYPE_NOW_ISO.slice(0, 10));
+    if (ls.canRunAutomaticFeedRefresh({ restoreState, restoreNeeded })) throw new Error("feed must be gated");
+    if (ls.canPersistLocalSnapshot({ restoreState, restoreNeeded })) {
+      await ls.persistLocalMutation({
+        snapshot: fresh.exportState(),
+        passphrase: "device-key",
+        deviceKey: true,
+        baseRevision: 0,
+        deviceId: "dev-pass4",
+        nowIso: PROTOTYPE_NOW_ISO,
+        storage,
+      });
+    }
+    expect(JSON.stringify(loadLocalEncryptedCache(storage))).toBe(before);
+
+    // User unlocks: original data restored intact.
+    const cached = loadLocalEncryptedCache(storage)!;
+    const restored = await ls.decryptLocalCacheSnapshot(cached, pass);
+    restoreState = "done";
+    restoreNeeded = false;
+    expect(ls.canRunAutomaticFeedRefresh({ restoreState, restoreNeeded })).toBe(true);
+    expect(restored.investors.length).toBe(snapshot.investors.length);
+    expect(restored.applications.length).toBe(snapshot.applications.length);
+    expect(restored.capitalEvents.length).toBe(snapshot.capitalEvents.length);
+
+    // Device-key path: restore is async, so while pending the cache is likewise protected.
+    const deviceKey = ls.getOrCreateLocalVaultKey(storage)!;
+    const storage2 = makeMemoryStorage();
+    ls.getOrCreateLocalVaultKey(storage2);
+    await ls.persistLocalMutation({
+      snapshot,
+      passphrase: deviceKey,
+      deviceKey: true,
+      baseRevision: 2,
+      deviceId: "dev-pass4",
+      nowIso: PROTOTYPE_NOW_ISO,
+      storage: storage2,
+    });
+    const before2 = JSON.stringify(loadLocalEncryptedCache(storage2));
+    expect(ls.canPersistLocalSnapshot({ restoreState: "pending", restoreNeeded: false })).toBe(false);
+    expect(JSON.stringify(loadLocalEncryptedCache(storage2))).toBe(before2);
+    const restored2 = await ls.decryptLocalCacheSnapshot(loadLocalEncryptedCache(storage2)!, deviceKey);
+    expect(restored2.applications.length).toBe(snapshot.applications.length);
+  });
+
+  it("#116 runLiveAllotmentCheck maps not_found -> verification_required (never not_allotted); rate_limited/errors -> unavailable", async () => {
+    const { mapWorkerAllotmentResult } = await import("../services/allotmentFeed");
+    const nf = mapWorkerAllotmentResult("not_found", 0, 150);
+    expect(nf.status).toBe("verification_required");
+    expect(nf.status).not.toBe("not_allotted");
+    expect(nf.provenance).toBe("worker_error");
+    expect(nf.allottedShares).toBe(0);
+    for (const s of ["rate_limited", "error", "something_else"]) {
+      const m = mapWorkerAllotmentResult(s, 0, 150);
+      expect(m.status).toBe("error_unavailable");
+      expect(m.provenance).toBe("worker_error");
+    }
+    expect(mapWorkerAllotmentResult("allotted", 150, 150).status).toBe("allotted");
+    expect(mapWorkerAllotmentResult("allotted", 50, 150).status).toBe("partial");
+    expect(mapWorkerAllotmentResult("allotted", 0, 150).status).toBe("verification_required");
+    expect(mapWorkerAllotmentResult("allotted", 300, 150).status).toBe("verification_required");
+    expect(mapWorkerAllotmentResult("not_allotted", 0, 150)).toMatchObject({ status: "not_allotted", provenance: "registrar_verified" });
+
+    const fs = await import("node:fs");
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    const start = appSrc.indexOf("const runLiveAllotmentCheck = async");
+    const body = appSrc.slice(start, appSrc.indexOf("const handleImportV1Cloud", start));
+    expect(body).toContain("if (!list.matchedCompany)");
+    expect(body).toContain("mapWorkerAllotmentResult(");
+    expect(body).not.toContain(': "not_allotted"');
+
+    // Recording verification_required / error_unavailable never releases blocked capital.
+    const eng = createSeededEngine();
+    const app = [...eng.applications.values()].find((a) => a.submitted);
+    if (app) {
+      const beforePos = eng.computePosition(app.id, PROTOTYPE_NOW_ISO);
+      eng.recordAllotmentCheck({
+        applicationId: app.id,
+        checkedAt: PROTOTYPE_NOW_ISO,
+        bankDate: PROTOTYPE_NOW_ISO.slice(0, 10),
+        status: nf.status,
+        allottedShares: 0,
+        provenance: nf.provenance,
+        idempotencyKey: "pass4-nf-" + app.id,
+      });
+      const afterPos = eng.computePosition(app.id, PROTOTYPE_NOW_ISO);
+      expect(afterPos.expectedReleasePaisa).toBe(beforePos.expectedReleasePaisa);
+      expect(eng.applications.get(app.id)!.allotmentStatus).not.toBe("not_allotted");
+    }
+  });
+
+  it("#117 published results import skips entries for a different IPO/symbol", async () => {
+    const { publishedEntryMatchesIpo } = await import("../services/allotmentFeed");
+    const ipoB = { id: "IPO-b", name: "Fictional Beta Ltd", liveId: "BETA" };
+    expect(publishedEntryMatchesIpo({ ipo: "Fictional Beta Limited", symbol: "" }, ipoB)).toBe(true);
+    expect(publishedEntryMatchesIpo({ ipo: "", symbol: "beta" }, ipoB)).toBe(true);
+    expect(publishedEntryMatchesIpo({ ipo: "IPO-b" }, ipoB)).toBe(true);
+    expect(publishedEntryMatchesIpo({ ipo: "Fictional Alpha Ltd", symbol: "ALPHA" }, ipoB)).toBe(false);
+    expect(publishedEntryMatchesIpo({ ipo: "" }, ipoB)).toBe(false);
+
+    const entries = [
+      { account: "Ananya Verma", ipo: "Fictional Alpha Ltd", status: "Allotted" },
+      { account: "Ananya Verma", ipo: "Fictional Beta Ltd", status: "Not allotted" },
+      { account: "Zoya Sharma", ipo: "Fictional Alpha Ltd", status: "Allotted" },
+    ];
+    const kept = entries.filter((e) => publishedEntryMatchesIpo(e, ipoB));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.ipo).toBe("Fictional Beta Ltd");
+
+    const fs = await import("node:fs");
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    const start = appSrc.indexOf("const importPublishedAllotments = async");
+    const body = appSrc.slice(start, appSrc.indexOf("const runLiveAllotmentCheck", start));
+    expect(body).toContain("publishedEntryMatchesIpo(entry, ipo)");
+    expect(body).toContain("skippedOtherIpo");
+  });
+
+  it("#118 offline outbox flush compares checksums so newer same-revision offline edits are never dropped", async () => {
+    const ls = await import("../services/localState");
+    const { saveLocalEncryptedCache, loadLocalEncryptedCache, saveOfflineOutbox } = await import("../services/firebaseSync");
+    const storage = makeMemoryStorage();
+    const seeded = createSeededEngine();
+    const pass = "fictional-passphrase-pass4";
+    const editA = await ls.encryptSnapshotForLocalCache(seeded.exportState(), pass, PROTOTYPE_NOW_ISO);
+    const vaultDoc: CloudVaultDocument = {
+      schemaVersion: 2,
+      revision: 6,
+      deviceId: "dev-pass4",
+      updatedAt: PROTOTYPE_NOW_ISO,
+      encryptedPayload: editA.encryptedPayload,
+      checksumSha256: editA.checksumSha256,
+      summary: { ipoCount: 0, investorCount: 0, applicationCount: 0, eventCount: 0 },
+    };
+    saveOfflineOutbox({ uid: "uid-fictional-1", vaultDoc, expectedBaseRevision: 5, queuedAt: PROTOTYPE_NOW_ISO }, storage);
+    // Queued Edit A (rev 6)
+    saveLocalEncryptedCache(
+      { revision: 6, baseRevision: 5, dirty: true, deviceId: "dev-pass4", updatedAt: PROTOTYPE_NOW_ISO, ...editA },
+      storage
+    );
+    // Offline Edit B: same revision 6, new payload/checksum
+    const snapB = seeded.exportState();
+    const editB = await ls.encryptSnapshotForLocalCache({ ...snapB, exportedAt: "2026-12-27T10:00:00+05:30" } as typeof snapB, pass, "2026-12-27T10:00:00+05:30");
+    expect(editB.checksumSha256).not.toBe(editA.checksumSha256);
+    saveLocalEncryptedCache(
+      ls.buildDirtyLocalCache({ previous: loadLocalEncryptedCache(storage), baseRevision: 5, deviceId: "dev-pass4", updatedAt: PROTOTYPE_NOW_ISO, ...editB }),
+      storage
+    );
+    expect(loadLocalEncryptedCache(storage)!.revision).toBe(6);
+
+    const res = await flushOfflineOutbox("uid-fictional-1", async () => {}, storage);
+    expect(res.flushed).toBe(true);
+    expect(res.checksumSha256).toBe(editA.checksumSha256);
+    const cached = loadLocalEncryptedCache(storage)!;
+    // Old revision comparison would say clean (6 > 6 is false); checksum comparison keeps it dirty.
+    expect(cached.dirty && cached.revision > (res.revision ?? 0)).toBe(false);
+    const stillDirty = ls.outboxFlushLeavesDirty({ cachedChecksumSha256: cached.checksumSha256, flushedChecksumSha256: res.checksumSha256 ?? null });
+    expect(stillDirty).toBe(true);
+    expect(ls.outboxFlushLeavesDirty({ cachedChecksumSha256: editA.checksumSha256, flushedChecksumSha256: editA.checksumSha256 })).toBe(false);
+
+    const fs = await import("node:fs");
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    expect(appSrc).toContain("outboxFlushLeavesDirty({");
+    expect(appSrc).not.toContain("cached.revision > res.revision");
+  });
+
+  it("#119 Worker parseShareCount('150.00') === 150 and parseShareCount('150.25') === null; sign-in uses popup only", async () => {
+    const worker = (await import(/* @vite-ignore */ "../../worker/src/index.js")) as { parseShareCount: (v: unknown) => number | null };
+    expect(worker.parseShareCount("150.00")).toBe(150);
+    expect(worker.parseShareCount("150.25")).toBeNull();
+    expect(worker.parseShareCount("150.5")).toBeNull();
+    expect(worker.parseShareCount(150.5)).toBeNull();
+    expect(worker.parseShareCount("150")).toBe(150);
+    expect(worker.parseShareCount("1,150.00")).toBe(1150);
+    const fs = await import("node:fs");
+    const workerSrc = fs.readFileSync(new URL("../../worker/src/index.js", import.meta.url), "utf8");
+    expect(workerSrc).toContain("hasInvalidShareCount(records)");
+    const syncSrc = fs.readFileSync(new URL("../services/firebaseSync.ts", import.meta.url), "utf8");
+    expect(syncSrc).not.toMatch(/await signInWithRedirect\(/);
+    expect(syncSrc).toContain("await signInWithPopup(auth, provider)");
+    expect(syncSrc).toContain("Sign-in popup was blocked. Allow popups for this site and tap again.");
+  });
+
+  it("#120 Firestore rules: owner-read on users/{uid} and legacy v1 subcollections, deny-write, v2_state strict CAS and deny-delete", async () => {
+    const fs = await import("node:fs");
+    const rules = fs.readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8");
+    const stripped = rules.replace(/\/\/[^\n]*/g, "");
+    // Extract match blocks by brace matching.
+    const blocks: Array<{ path: string; body: string }> = [];
+    const re = /match\s+(\S+)\s*\{/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(stripped))) {
+      let depth = 1;
+      let i = re.lastIndex;
+      while (i < stripped.length && depth > 0) {
+        if (stripped[i] === "{") depth++;
+        else if (stripped[i] === "}") depth--;
+        i++;
+      }
+      blocks.push({ path: m[1]!, body: stripped.slice(re.lastIndex, i - 1) });
+    }
+    const direct = (body: string) => body.replace(/match\s+\S+\s*\{[\s\S]*$/, "");
+    const root = blocks.find((b) => b.path === "/users/{userId}" && /allow read/.test(b.body) && !/match\s/.test(b.body));
+    expect(root, "root users/{userId} match must exist").toBeTruthy();
+    expect(root!.body).toMatch(/allow read:\s*if isOwner\(userId\);/);
+    expect(root!.body).toMatch(/allow write:\s*if false;/);
+    expect(root!.body).not.toMatch(/allow (write|create|update|delete)[^;]*isOwner/);
+
+    const legacy = blocks.find((b) => b.path === "/users/{userId}/{legacyCol}/{docId}");
+    expect(legacy).toBeTruthy();
+    expect(legacy!.body).toMatch(/allow read:\s*if isOwner\(userId\)/);
+    expect(legacy!.body).toMatch(/allow write:\s*if false;/);
+    const v1 = await import("../services/v1CloudImport");
+    for (const col of Object.values(v1.V1_FIRESTORE_COLLECTIONS)) {
+      expect(legacy!.body).toContain("'" + col + "'");
+    }
+    const v1Src = fs.readFileSync(new URL("../services/v1CloudImport.ts", import.meta.url), "utf8");
+    expect(v1Src).toContain('doc(db, "users", uid)');
+
+    const vault = blocks.find((b) => b.path === "/users/{userId}/vault/v2_state");
+    expect(vault).toBeTruthy();
+    expect(vault!.body).toMatch(/allow create:[\s\S]*request\.resource\.data\.revision == 1;/);
+    expect(vault!.body).toMatch(/allow update:[\s\S]*request\.resource\.data\.revision == resource\.data\.revision \+ 1;/);
+    expect(vault!.body).toMatch(/allow delete:\s*if false;/);
+
+    const def = blocks.find((b) => b.path === "/{document=**}");
+    expect(def).toBeTruthy();
+    expect(direct(def!.body)).toMatch(/allow read, write:\s*if false;/);
+    expect(stripped).toMatch(/function isOwner\(userId\) \{\s*return request\.auth != null && request\.auth\.uid == userId;/);
+  });
+
+  it("#121 Pass 4 P1 UI & migration fixes are wired (quota toggle both ways, IPO form validation, migration backup quota errors, bank-action card)", async () => {
+    const fs = await import("node:fs");
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    expect(appSrc).toContain("ipo.quotas[quotaKey].enabled = false;");
+    expect(appSrc).toContain("ipo.quotas[quotaKey].enabled = true;");
+    expect(appSrc).toContain('finalRs: ipo.finalIssuePricePaisa === null ? "" : String(ipo.finalIssuePricePaisa / 100),');
+    expect(appSrc).not.toContain(".find((i) => i.name === name)");
+    expect(appSrc).toContain("engine.ipos.get(savedIpoId)");
+    expect(appSrc).toContain("must be less than the upper band");
+    expect(appSrc).toContain("{bankActionApps.length > 0 && (");
+    expect(appSrc.split("localStorage.setItem(V1_BACKUP_PRESERVE_KEY").length - 1).toBe(1);
+    expect(appSrc).toContain("Migration stopped: the original v1 backup could not be preserved");
+    expect(appSrc).toContain("Legacy cloud import stopped: the legacy backup copy could not be preserved");
+    expect(appSrc).toContain("were imported without decrypted PAN / demat identifiers");
   });
 });

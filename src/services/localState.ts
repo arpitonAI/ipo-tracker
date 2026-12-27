@@ -233,3 +233,43 @@ export async function persistLocalMutation(params: {
     params.storage
   );
 }
+
+// ---- Phase 5 Pass 4: startup ordering and outbox flush decisions ----
+
+export type LocalRestoreState = "pending" | "done";
+
+/**
+ * The automatic startup IPO feed refresh may run only after the local vault restore has finished
+ * AND no passphrase-locked local vault is still waiting to be unlocked.
+ */
+export function canRunAutomaticFeedRefresh(params: {
+  restoreState: LocalRestoreState;
+  restoreNeeded: boolean;
+}): boolean {
+  return params.restoreState === "done" && !params.restoreNeeded;
+}
+
+/**
+ * A replacement local snapshot may be persisted only when the saved vault is not awaiting restore.
+ * While restore is pending (or a locked vault awaits its passphrase) the original cache is preserved.
+ */
+export function canPersistLocalSnapshot(params: {
+  restoreState: LocalRestoreState;
+  restoreNeeded: boolean;
+}): boolean {
+  return params.restoreState === "done" && !params.restoreNeeded;
+}
+
+/**
+ * After an offline outbox flush, the device stays dirty unless the latest local cache payload is
+ * exactly the payload that was uploaded. Offline edits made after the queued item keep the same
+ * revision, so only the checksum can tell them apart.
+ */
+export function outboxFlushLeavesDirty(params: {
+  cachedChecksumSha256: string | null;
+  flushedChecksumSha256: string | null;
+}): boolean {
+  if (!params.cachedChecksumSha256) return false;
+  if (!params.flushedChecksumSha256) return true;
+  return params.cachedChecksumSha256 !== params.flushedChecksumSha256;
+}

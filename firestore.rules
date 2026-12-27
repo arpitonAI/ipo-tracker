@@ -64,6 +64,13 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // Legacy v1 root user document (holds the v1 sync-passcode vault metadata used by
+    // readV1CloudDatabase()). Owner-only read; writes stay disabled under v2 rules.
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
     // Legacy v1 subcollections: owner-only read preserved for non-destructive v1 -> v2 migration.
     // Writes remain disabled on legacy collections once v2 rules are deployed.
     match /users/{userId}/{legacyCol}/{docId} {

@@ -379,3 +379,86 @@ export async function callAllotmentWorker(
     clearTimeout(timer);
   }
 }
+
+// ---- Phase 5 Pass 4: safe mapping of Worker results and published-results IPO matching ----
+
+export interface MappedWorkerAllotment {
+  status: "allotted" | "partial" | "not_allotted" | "verification_required" | "error_unavailable";
+  allottedShares: number;
+  provenance: "registrar_verified" | "worker_error";
+  note: string;
+}
+
+/**
+ * Maps a Worker result to a ledger allotment status.
+ * - allotted -> allotted / partial (registrar_verified)
+ * - not_allotted -> not_allotted (registrar_verified; the registrar explicitly reported zero shares)
+ * - not_found -> verification_required (worker_error). NEVER not_allotted: a missing record is not
+ *   proof of non-allotment and must not release blocked capital.
+ * - rate_limited / error / anything unknown -> error_unavailable (worker_error).
+ */
+export function mapWorkerAllotmentResult(
+  workerStatus: string,
+  allottedShares: number,
+  sharesApplied: number
+): MappedWorkerAllotment {
+  const shares = Number.isSafeInteger(allottedShares) && allottedShares > 0 ? allottedShares : 0;
+  if (workerStatus === "allotted" && shares > 0) {
+    if (shares > sharesApplied) {
+      return {
+        status: "verification_required",
+        allottedShares: 0,
+        provenance: "worker_error",
+        note: "Live registrar check: allotted shares exceed applied shares; manual verification required",
+      };
+    }
+    const partial = shares < sharesApplied;
+    return {
+      status: partial ? "partial" : "allotted",
+      allottedShares: partial ? shares : sharesApplied,
+      provenance: "registrar_verified",
+      note: "Live registrar check",
+    };
+  }
+  if (workerStatus === "not_allotted") {
+    return { status: "not_allotted", allottedShares: 0, provenance: "registrar_verified", note: "Live registrar check" };
+  }
+  if (workerStatus === "not_found" || workerStatus === "allotted") {
+    return {
+      status: "verification_required",
+      allottedShares: 0,
+      provenance: "worker_error",
+      note: "Live registrar check: no registrar record found; manual verification required",
+    };
+  }
+  return {
+    status: "error_unavailable",
+    allottedShares: 0,
+    provenance: "worker_error",
+    note: `Live registrar check unavailable (${workerStatus === "rate_limited" ? "rate limited" : "registrar error"})`,
+  };
+}
+
+function normalizeIpoToken(value: string | undefined | null): string {
+  return String(value ?? "")
+    .toLowerCase()
+    .replace(/\b(limited|ltd|ipo|the)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+/**
+ * True only when a published results entry belongs to the selected IPO.
+ * Compares entry.ipo / entry.symbol against the IPO id, liveId, symbol and name (normalized).
+ * Entries without any IPO identifier never match.
+ */
+export function publishedEntryMatchesIpo(
+  entry: { ipo?: string; symbol?: string },
+  ipo: { id: string; name: string; liveId?: string; symbol?: string }
+): boolean {
+  const targets = new Set(
+    [ipo.id, ipo.name, ipo.liveId, ipo.symbol].map((v) => normalizeIpoToken(v)).filter((v) => v.length > 0)
+  );
+  const candidates = [entry.ipo, entry.symbol].map((v) => normalizeIpoToken(v)).filter((v) => v.length > 0);
+  if (candidates.length === 0) return false;
+  return candidates.some((c) => targets.has(c));
+}

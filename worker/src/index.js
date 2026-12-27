@@ -227,17 +227,33 @@ function xmlTag(block, tag) {
 
 // Decimal-safe share parsing: "150.00" -> 150 (never strip "." which would turn it into 15000).
 export function parseShareCount(v) {
+  // Returns a non-negative integer share count, 0 for blank/unparseable-as-number input (legacy
+  // behaviour), or null when the value is a non-zero fractional share count (e.g. "150.25"),
+  // which is invalid for IPO allotments and must be reported as an error, never rounded.
+  // "150.00" and "150.0" are whole numbers and parse as 150.
   if (v === null || v === undefined) return 0;
-  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+  if (typeof v === "number") {
+    if (!Number.isFinite(v) || v < 0) return 0;
+    return Number.isInteger(v) ? v : null;
+  }
   const cleaned = String(v).trim().replace(/,/g, "").replace(/[^0-9.\-]/g, "");
   if (!cleaned || cleaned === "-" || cleaned === ".") return 0;
-  const n = Number(cleaned);
-  if (!Number.isFinite(n) || n < 0) return 0;
-  return Math.round(n);
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return 0;
+  const [intPart, fracPart] = cleaned.split(".");
+  if (fracPart !== undefined && !/^0*$/.test(fracPart)) return null;
+  const value = Number.parseInt(intPart, 10);
+  if (!Number.isSafeInteger(value) || value < 0) return 0;
+  return value;
 }
 
 function toInt(v) {
   return parseShareCount(v);
+}
+
+const INVALID_SHARES_RESULT = { status: "error", shares: 0, error: "Registrar returned an invalid fractional share count" };
+
+function hasInvalidShareCount(records) {
+  return records.some(r => r.appliedShares === null || r.allottedShares === null);
 }
 
 const PAN_REDACT = /[A-Z]{5}\d{4}[A-Z]/gi;
@@ -335,6 +351,7 @@ async function mufgCheck(companyId, pan, expectedApplied) {
     appliedShares: toInt(xmlTag(t[1], "SHARES")),
     allottedShares: toInt(xmlTag(t[1], "ALLOT")),
   }));
+  if (hasInvalidShareCount(records)) return INVALID_SHARES_RESULT;
   return classifyRecord(pickRecord(records, expectedApplied), records);
 }
 
@@ -411,6 +428,7 @@ async function kfintechCheck(companyId, pan, expectedApplied) {
     appliedShares: toInt(r.App_Shares ?? r.app_shares ?? r.APPLIED),
     allottedShares: toInt(r.All_Shares ?? r.all_shares ?? r.ALLOTED ?? r.ALLOT),
   }));
+  if (hasInvalidShareCount(records)) return INVALID_SHARES_RESULT;
   return classifyRecord(pickRecord(records, expectedApplied), records);
 }
 
@@ -494,6 +512,7 @@ async function bigshareCheck(companyId, pan, expectedApplied) {
       allottedShares: toInt(comp.ALLOTED),
     }];
   }
+  if (hasInvalidShareCount(records)) return INVALID_SHARES_RESULT;
   return classifyRecord(pickRecord(records, expectedApplied), records);
 }
 

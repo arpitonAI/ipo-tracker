@@ -16,7 +16,6 @@ import {
   initializeAuth,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   signOut as fbSignOut,
   type Auth,
   type User,
@@ -411,24 +410,19 @@ export async function signInWithGoogle(): Promise<User | null> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
 
-  // Mobile Safari blocks popups or loses popup window handles; use redirect cleanly.
-  if (isLikelyMobileSafari()) {
-    await signInWithRedirect(auth, provider);
-    return null;
-  }
-
+  // Pass 4 (Gemini P0-6): always use the popup, including iOS Safari / mobile.
+  // The app is served from arpitonai.github.io while authDomain is *.firebaseapp.com, and
+  // partitioned third-party storage breaks signInWithRedirect across those origins.
   try {
     const cred = await signInWithPopup(auth, provider);
     return cred.user;
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code ?? "";
-    if (
-      code === "auth/popup-blocked" ||
-      code === "auth/operation-not-supported-in-this-environment" ||
-      code === "auth/cancelled-popup-request"
-    ) {
-      await signInWithRedirect(auth, provider);
-      return null;
+    if (code === "auth/popup-blocked") {
+      throw new Error("Sign-in popup was blocked. Allow popups for this site and tap again.");
+    }
+    if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
+      throw new Error("Google sign-in was cancelled before it finished. Tap Sign in to try again.");
     }
     throw err;
   }
@@ -525,10 +519,11 @@ export async function flushOfflineOutbox(
   uid: string,
   uploader: (uid: string, doc: CloudVaultDocument, expectedBaseRevision: number) => Promise<void> = pushCloudVault,
   storage?: Pick<Storage, "getItem" | "removeItem">
-): Promise<{ flushed: boolean; revision?: number }> {
+): Promise<{ flushed: boolean; revision?: number; checksumSha256?: string }> {
   const pending = loadOfflineOutbox(storage);
   if (!pending || pending.uid !== uid) return { flushed: false };
   await uploader(uid, pending.vaultDoc, pending.expectedBaseRevision);
   clearOfflineOutbox(storage);
-  return { flushed: true, revision: pending.vaultDoc.revision };
+  // Pass 4: return the uploaded payload checksum so the caller can detect newer offline edits.
+  return { flushed: true, revision: pending.vaultDoc.revision, checksumSha256: pending.vaultDoc.checksumSha256 };
 }
