@@ -1,7 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   KeyRound,
@@ -11,7 +9,6 @@ import {
   Search,
   Square,
   X,
-  XCircle,
 } from "lucide-react";
 import { isValidPan, normalizePan } from "../engine/hash";
 import type {
@@ -39,17 +36,22 @@ import {
   type CheckerScope,
 } from "../services/allotmentRunner";
 
-const REGISTRAR_LABELS: Record<SupportedRegistrar, string> = {
-  mufg: "MUFG / Link Intime",
-  kfintech: "KFintech",
-  bigshare: "Bigshare",
-};
-
 const REGISTRAR_SHORT: Record<SupportedRegistrar, string> = {
   mufg: "MUFG",
   kfintech: "KFintech",
   bigshare: "Bigshare",
 };
+
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatShortAllotmentDate(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate.trim());
+  if (!m) return isoDate;
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  if (monthIdx < 0 || monthIdx > 11 || !day) return isoDate;
+  return `${day} ${MONTHS_SHORT[monthIdx]}`;
+}
 
 export interface AllotmentCheckerSheetProps {
   ipo: IpoRecord;
@@ -59,6 +61,8 @@ export interface AllotmentCheckerSheetProps {
   signedIn: boolean;
   hasPassphrase: boolean;
   minPassphraseLength: number;
+  defaultRememberOnDevice?: boolean;
+  onChangeRememberOnDevice?: (remember: boolean) => void;
   getIdToken: () => Promise<string>;
   onSignIn: () => Promise<void>;
   onSetVaultPassphrase: (passphrase: string) => Promise<void>;
@@ -84,6 +88,8 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
   signedIn,
   hasPassphrase,
   minPassphraseLength,
+  defaultRememberOnDevice = true,
+  onChangeRememberOnDevice,
   getIdToken,
   onSignIn,
   onSetVaultPassphrase,
@@ -117,15 +123,17 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
   const [previewRows, setPreviewRows] = useState<AllotmentPreviewRow[]>([]);
   const [runId, setRunId] = useState<string>("");
   const [checkedAt, setCheckedAt] = useState<string>("");
-  const [statusMsg, setStatusMsg] = useState<string>("");
+  const [noticeMsg, setNoticeMsg] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
   const [didNotApplyExpanded, setDidNotApplyExpanded] = useState(false);
 
-  // Inline setup states
+  // Single-step onboarding states
   const [newPassphrase, setNewPassphrase] = useState("");
+  const [rememberOnDevice, setRememberOnDevice] = useState(defaultRememberOnDevice);
   const [passErr, setPassErr] = useState("");
   const [savePansExpanded, setSavePansExpanded] = useState(false);
   const [panDrafts, setPanDrafts] = useState<Record<string, string>>({});
+  const [showV1Passcode, setShowV1Passcode] = useState(false);
   const [v1Passcode, setV1Passcode] = useState("");
   const [recoveryMsg, setRecoveryMsg] = useState("");
   const [busySetup, setBusySetup] = useState(false);
@@ -170,6 +178,14 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
   );
 
   const activeTargets = scope === "applied" ? appliedSavedTargets : allSavedTargets;
+
+  const onboardingStep: "signin" | "passphrase" | "no_pans" | null = !signedIn
+    ? "signin"
+    : !hasPassphrase
+      ? "passphrase"
+      : allSavedTargets.length === 0
+        ? "no_pans"
+        : null;
 
   const stopActiveRun = () => {
     if (abortRef.current) {
@@ -223,17 +239,10 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     onlyInvestorIds?: Set<string>;
   }) => {
     const reg = params?.overrideReg ?? registrar;
-    if (!signedIn) {
-      setErrorMsg("Sign in with Google first to query the live registrar.");
-      return;
-    }
-    if (!hasPassphrase) {
-      setErrorMsg("Set your vault passphrase first so saved PANs stay encrypted.");
-      return;
-    }
+    if (!signedIn || !hasPassphrase) return;
     if (!reg) {
       setCompanyPickerOpen(true);
-      setStatusMsg("Pick the IPO's registrar below to start checking.");
+      setNoticeMsg("Select the IPO's registrar below to check allotments.");
       return;
     }
 
@@ -241,10 +250,10 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       ? activeTargets.filter((t) => params.onlyInvestorIds!.has(t.investor.id))
       : activeTargets;
     if (targets.length === 0) {
-      setErrorMsg(
+      setNoticeMsg(
         scope === "applied"
-          ? "No saved PANs found for applicants in this IPO. Save PANs below or switch to All saved PANs."
-          : "No saved PANs in your vault yet. Recover from v1 or save PANs below."
+          ? "No saved PANs for applicants in this IPO. Switch to All PANs to check everyone."
+          : "Add or import a PAN to start checking."
       );
       return;
     }
@@ -255,7 +264,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     setRunning(true);
     setRetrying(false);
     setErrorMsg("");
-    setStatusMsg("");
+    setNoticeMsg("");
 
     let comp = params?.overrideCompany !== undefined ? params.overrideCompany : selectedCompany;
     let token = "";
@@ -268,7 +277,6 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     }
 
     if (!comp) {
-      setStatusMsg(`Matching "${ipo.name}" on ${REGISTRAR_LABELS[reg]}...`);
       try {
         const iposResp = (await callAllotmentWorker(
           "/api/ipos",
@@ -291,17 +299,17 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
         } else {
           setRunning(false);
           setCompanyPickerOpen(true);
-          setStatusMsg(
+          setNoticeMsg(
             iposResp.availableCompanies.length > 0
-              ? `"${ipo.name}" did not auto-match on ${REGISTRAR_SHORT[reg]}. Pick it from the list below.`
-              : `No IPOs listed on ${REGISTRAR_SHORT[reg]} right now. Try another registrar or enter manually.`
+              ? `Pick "${ipo.name}" from the ${REGISTRAR_SHORT[reg]} list below.`
+              : `No IPOs listed on ${REGISTRAR_SHORT[reg]} right now. Try another registrar.`
           );
           return;
         }
       } catch (err: unknown) {
         if (!controller.signal.aborted) {
           setRunning(false);
-          setErrorMsg(err instanceof Error ? err.message : "Could not fetch registrar IPO list.");
+          setErrorMsg(err instanceof Error ? err.message : "Could not load registrar IPO list.");
         }
         return;
       }
@@ -317,7 +325,6 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       setPreviewRows([]);
     }
     setProgress({ done: 0, total: targets.length });
-    setStatusMsg(`Checking 0 of ${targets.length} PANs on ${REGISTRAR_SHORT[reg]}...`);
 
     const batchRes = await runAllotmentCheckBatch({
       registrar: reg,
@@ -333,18 +340,13 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
         setRetrying(p.retrying);
         setResultsByInvestorId(merged);
         setPreviewRows(buildAllotmentPreviewRows(activeTargets, merged));
-        setStatusMsg(
-          p.retrying
-            ? `Retrying rate-limited PANs (${p.completedInvestors}/${p.totalInvestors})...`
-            : `Checking ${p.completedInvestors} of ${p.totalInvestors} PANs...`
-        );
       },
     });
 
     if (controller.signal.aborted) {
       setRunning(false);
       setRetrying(false);
-      setStatusMsg("Check stopped. Partial results shown below (read-only).");
+      setNoticeMsg("Check stopped. Partial results shown below.");
       return;
     }
 
@@ -354,22 +356,29 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     setCheckedAt(batchRes.checkedAt);
     setRunning(false);
     setRetrying(false);
-    setStatusMsg(
-      batchRes.failedInvestorIds.length > 0
-        ? `Checked ${targets.length} PANs (${batchRes.failedInvestorIds.length} failed — tap Retry failed). Review below before applying.`
-        : `Checked ${targets.length} PANs on ${REGISTRAR_SHORT[reg]}. Preview only — nothing saved until you tap Apply.`
-    );
+
+    // Surface any registrar Retry-After (>30s) or failure notice concisely
+    const rateLimitMsg = Object.values(finalMerged).find(
+      (item) => item.status === "rate_limited" && item.error
+    )?.error;
+    if (rateLimitMsg) {
+      setNoticeMsg(rateLimitMsg);
+    } else if (batchRes.failedInvestorIds.length > 0) {
+      setNoticeMsg(`${batchRes.failedInvestorIds.length} PAN(s) could not be checked — tap Retry.`);
+    }
   };
 
-  // True one-tap auto-start when prerequisites are met
+  // True one-tap auto-start as soon as prerequisites are met
   useEffect(() => {
     if (autoStartedRef.current) return;
-    if (signedIn && hasPassphrase && registrar && activeTargets.length > 0) {
+    if (onboardingStep === null && registrar && activeTargets.length > 0) {
       autoStartedRef.current = true;
       void executeCheck();
+    } else if (onboardingStep === null && !registrar) {
+      setCompanyPickerOpen(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn, hasPassphrase, registrar, activeTargets.length]);
+  }, [onboardingStep, registrar, activeTargets.length]);
 
   const handleSelectRegistrar = async (reg: SupportedRegistrar) => {
     stopActiveRun();
@@ -388,6 +397,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     if (!registrar) return;
     setSelectedCompany(comp);
     setCompanyPickerOpen(false);
+    setNoticeMsg("");
     onSaveRegistrarOverride(ipo.id, {
       registrar,
       companyId: comp.id,
@@ -395,7 +405,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       ipoIdentity: computeIpoIdentity(ipo),
       source: "manual",
     });
-    if (signedIn && hasPassphrase && activeTargets.length > 0) {
+    if (onboardingStep === null && activeTargets.length > 0) {
       void executeCheck({ overrideReg: registrar, overrideCompany: comp });
     }
   };
@@ -444,6 +454,12 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     [scopedRows]
   );
 
+  const pendingTargets = useMemo(() => {
+    if (!running) return [];
+    const checkedIds = new Set(Object.keys(resultsByInvestorId));
+    return activeTargets.filter((t) => !checkedIds.has(t.investor.id));
+  }, [running, activeTargets, resultsByInvestorId]);
+
   const filteredCompanies = useMemo(() => {
     const q = companySearch.trim().toLowerCase();
     const list = [...availableCompanies].sort((a, b) => a.name.localeCompare(b.name));
@@ -473,10 +489,9 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
       registrarLabel: regLabel,
     });
     if (res.errors.length > 0) {
-      setErrorMsg(`Applied ${res.appliedCount}, ${res.errors.length} error(s): ${res.errors[0]}`);
+      setErrorMsg(`Saved ${res.appliedCount}, ${res.errors.length} error(s): ${res.errors[0]}`);
     } else {
-      setStatusMsg(`Applied ${res.appliedCount} verified result(s) to Applications.`);
-      // Refresh preview protection pills so applied rows show Saved ✓
+      setNoticeMsg(`Saved ${res.appliedCount} ${res.appliedCount === 1 ? "update" : "updates"} to Applications.`);
       setPreviewRows((prev) =>
         prev.map((r) =>
           r.selected && r.applicationId && !r.needsManualPick
@@ -487,497 +502,584 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
     }
   };
 
-  return (
-    <div className="narada-backdrop" role="dialog" aria-modal="true" aria-label="Check Allotment">
-      <div className="narada-sheet">
-        {/* Sticky Header */}
-        <div className="narada-header">
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: 16, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {ipo.name}
-            </div>
-            <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
-              Allotment {ipo.allotmentDate} · Read-only preview until you tap Apply
-            </div>
-          </div>
-          <button
-            className="btn btn-sm"
-            aria-label="Close allotment checker"
-            onClick={() => {
-              stopActiveRun();
-              onClose();
-            }}
-          >
-            <X size={16} />
-          </button>
+  const renderRowStatusPill = (row: AllotmentPreviewRow) => {
+    if (row.group === "allotted") {
+      return (
+        <span className="narada-status-pill pill-allotted">
+          Allotted{row.allottedShares > 0 ? ` · ${row.allottedShares} sh` : ""}
+        </span>
+      );
+    }
+    if (row.group === "not_allotted") {
+      return <span className="narada-status-pill pill-not-allotted">Not Allotted</span>;
+    }
+    if (row.group === "verification_required") {
+      return <span className="narada-status-pill pill-verify">Verify</span>;
+    }
+    if (row.group === "error") {
+      return <span className="narada-status-pill pill-verify">Failed</span>;
+    }
+    return <span className="narada-status-pill pill-muted">Not Applied</span>;
+  };
+
+  const renderRowSubDetail = (row: AllotmentPreviewRow): string | null => {
+    if (row.protectedReason) return row.protectedReason;
+    if (row.group === "verification_required") {
+      if (row.needsManualPick) return "Multiple bids — pick shares";
+      return row.error || "Applied — verify with registrar";
+    }
+    if (row.group === "error") {
+      return row.error || "Could not check";
+    }
+    if (row.group === "allotted" && !row.hasApplication) {
+      return "Not logged in Applications";
+    }
+    return null;
+  };
+
+  const handleSavePassphrase = async () => {
+    if (newPassphrase.length < minPassphraseLength) {
+      setPassErr(`Enter at least ${minPassphraseLength} characters.`);
+      return;
+    }
+    setBusySetup(true);
+    setPassErr("");
+    try {
+      onChangeRememberOnDevice?.(rememberOnDevice);
+      await onSetVaultPassphrase(newPassphrase);
+      setNewPassphrase("");
+    } catch (err: unknown) {
+      setPassErr(err instanceof Error ? err.message : "Could not save password.");
+    } finally {
+      setBusySetup(false);
+    }
+  };
+
+  const renderQuickAddPans = () => (
+    <div className="narada-subcard">
+      <div style={{ fontSize: 13, fontWeight: 700, color: "#0F172A" }}>Add investor PAN</div>
+      {missingPanInvestors.length === 0 ? (
+        <div style={{ fontSize: 12, color: "#64748B" }}>
+          Add an investor in the Investors tab first, then enter their PAN here.
         </div>
-
-        {/* Scrollable Body */}
-        <div className="narada-body">
-          {/* Registrar & Company Chip */}
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <button
-              className="pill active"
-              style={{ display: "inline-flex", alignItems: "center", gap: 6, maxWidth: "100%" }}
-              onClick={() => {
-                const nextOpen = !companyPickerOpen;
-                setCompanyPickerOpen(nextOpen);
-                if (nextOpen && registrar && availableCompanies.length === 0 && signedIn) {
-                  void fetchRegistrarCompanies(registrar, false);
-                }
-              }}
-            >
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                {registrar
-                  ? `${REGISTRAR_SHORT[registrar]} · ${selectedCompany ? selectedCompany.name : "Select IPO"}`
-                  : "Pick registrar"}
-              </span>
-              <span style={{ opacity: 0.85, fontSize: 11 }}>· Change</span>
-            </button>
-          </div>
-
-          {/* Registrar & Company Fallback Drawer */}
-          {companyPickerOpen && (
-            <div className="card form-stack" style={{ padding: 12 }}>
-              <div style={{ fontSize: 12, fontWeight: 700 }}>1. Choose registrar</div>
-              <div className="pill-row">
-                {(["mufg", "kfintech", "bigshare"] as SupportedRegistrar[]).map((r) => (
-                  <button
-                    key={r}
-                    className={`pill ${registrar === r ? "active" : ""}`}
-                    onClick={() => void handleSelectRegistrar(r)}
-                  >
-                    {REGISTRAR_LABELS[r]}
-                  </button>
-                ))}
-              </div>
-              {registrar && signedIn && (
-                <>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 4 }}>
-                    <div style={{ fontSize: 12, fontWeight: 700 }}>2. Select IPO on {REGISTRAR_SHORT[registrar]}</div>
-                    <button
-                      className="btn btn-sm"
-                      disabled={loadingCompanies}
-                      onClick={() => void fetchRegistrarCompanies(registrar, true)}
-                    >
-                      <RefreshCw size={12} /> {loadingCompanies ? "Loading..." : "Refresh list"}
-                    </button>
-                  </div>
-                  <input
-                    className="search-input"
-                    placeholder="Search registrar IPO name..."
-                    value={companySearch}
-                    onChange={(e) => setCompanySearch(e.target.value)}
-                  />
-                  <div style={{ maxHeight: 180, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
-                    {filteredCompanies.length === 0 ? (
-                      <div style={{ fontSize: 12, color: "#64748B", padding: 6 }}>
-                        {loadingCompanies ? "Fetching live IPO list..." : "No matching IPOs listed on this registrar."}
-                      </div>
-                    ) : (
-                      filteredCompanies.map((c) => (
-                        <button
-                          key={c.id}
-                          className={`btn btn-sm ${selectedCompany?.id === c.id ? "btn-teal" : ""}`}
-                          style={{ justifyContent: "flex-start", textAlign: "left" }}
-                          onClick={() => handlePickCompany(c)}
-                        >
-                          {c.name}
-                        </button>
-                      ))
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-
-          {/* Inline Prerequisite 1: Google Sign-In */}
-          {!signedIn && (
-            <div className="card form-stack" style={{ padding: 12, background: "#FFFBEB", borderColor: "#FDE68A" }}>
-              <div style={{ fontSize: 13, fontWeight: 700, color: "#92400E" }}>Sign in required for live registrar checks</div>
-              <div style={{ fontSize: 12, color: "#78350F" }}>
-                The private allotment checker authenticates with your Google account so registrar lookups stay rate-limited to you.
-              </div>
-              <button className="btn btn-sm btn-primary" onClick={() => void onSignIn()}>
-                <LogIn size={14} /> Sign in with Google
-              </button>
-            </div>
-          )}
-
-          {/* Inline Prerequisite 2: Vault Passphrase (No-Downgrade Rule) */}
-          {!hasPassphrase && (
-            <div className="card form-stack" style={{ padding: 12, background: "#F8FAFC" }}>
-              <div style={{ fontSize: 13, fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}>
-                <Lock size={14} /> Set a vault passphrase to store PANs encrypted
-              </div>
-              <div style={{ fontSize: 12, color: "#475569" }}>
-                Full PANs are stored only inside your passphrase-encrypted vault (never in device-key or plaintext storage).
-              </div>
-              <input
-                type="password"
-                className="search-input"
-                placeholder={`Vault passphrase (min ${minPassphraseLength} chars)`}
-                value={newPassphrase}
-                onChange={(e) => setNewPassphrase(e.target.value)}
-              />
-              {passErr && <div style={{ fontSize: 12, color: "#B91C1C" }}>{passErr}</div>}
-              <button
-                className="btn btn-sm btn-primary"
-                disabled={busySetup}
-                onClick={async () => {
-                  if (newPassphrase.length < minPassphraseLength) {
-                    setPassErr(`Passphrase must be at least ${minPassphraseLength} characters.`);
-                    return;
+      ) : (
+        missingPanInvestors.map((inv) => {
+          const val = panDrafts[inv.id] ?? "";
+          return (
+            <div key={inv.id} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: "#0F172A" }}>{inv.fullName}</div>
+                <input
+                  type="text"
+                  className="search-input"
+                  value={val}
+                  maxLength={10}
+                  autoCapitalize="characters"
+                  placeholder={inv.maskedPan || "ABCDE1234F"}
+                  onChange={(e) =>
+                    setPanDrafts((prev) => ({ ...prev, [inv.id]: e.target.value.toUpperCase() }))
                   }
-                  setPassErr("");
+                  style={{ marginTop: 4 }}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                style={{ alignSelf: "flex-end" }}
+                disabled={!isValidPan(val) || busySetup}
+                onClick={async () => {
                   setBusySetup(true);
+                  setErrorMsg("");
                   try {
-                    await onSetVaultPassphrase(newPassphrase);
-                    setNewPassphrase("");
+                    await onSaveSinglePan(inv.id, normalizePan(val));
+                    setPanDrafts((prev) => {
+                      const next = { ...prev };
+                      delete next[inv.id];
+                      return next;
+                    });
                   } catch (err: unknown) {
-                    setPassErr(err instanceof Error ? err.message : "Failed to set passphrase.");
+                    setErrorMsg(err instanceof Error ? err.message : "Failed to save PAN.");
                   } finally {
                     setBusySetup(false);
                   }
                 }}
               >
-                <KeyRound size={14} /> Enable Encrypted PAN Vault
+                Save
+              </button>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
+  return (
+    <div className="narada-backdrop" role="dialog" aria-modal="true" aria-label="Check Allotment">
+      <div className="narada-sheet">
+        {/* Clean Minimal Header */}
+        <div className="narada-header">
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="narada-header-title">{ipo.name}</div>
+            <div className="narada-header-sub">
+              Allotment {formatShortAllotmentDate(ipo.allotmentDate)}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              stopActiveRun();
+              onClose();
+            }}
+            aria-label="Close allotment checker"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="narada-body">
+          {/* SINGLE-STEP ONBOARDING (never stacked, never shows disabled Check 0 / Apply 0) */}
+          {onboardingStep === "signin" && (
+            <div className="narada-onboard-card">
+              <div className="narada-onboard-icon">
+                <LogIn size={22} color="#0F172A" />
+              </div>
+              <div className="narada-onboard-title">Sign in with Google to check allotments</div>
+              <div className="narada-onboard-sub">
+                Checks all your saved PANs directly with the IPO registrar in one tap.
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary narada-onboard-btn"
+                onClick={() => void onSignIn()}
+              >
+                <LogIn size={15} /> Sign in with Google
               </button>
             </div>
           )}
 
-          {/* Inline Prerequisite 3: Recover v1 PANs / Save Missing PANs Once */}
-          {hasPassphrase && missingPanInvestors.length > 0 && (
-            <div className="card form-stack" style={{ padding: 12 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                <div style={{ fontSize: 12, fontWeight: 700 }}>
-                  {allSavedTargets.length} of {investors.length} investor PANs saved ({missingPanInvestors.length} missing)
-                </div>
-                <button className="btn btn-sm" onClick={() => setSavePansExpanded((v) => !v)}>
-                  {savePansExpanded ? "Hide" : "Save PANs once"}
+          {onboardingStep === "passphrase" && (
+            <div className="narada-onboard-card">
+              <div className="narada-onboard-icon">
+                <Lock size={22} color="#0F172A" />
+              </div>
+              <div className="narada-onboard-title">Set a one-time lock password</div>
+              <div className="narada-onboard-sub">
+                Protects your saved PANs in cloud backup. Remembered automatically on this device.
+              </div>
+              <div className="form-stack" style={{ width: "100%", textAlign: "left", marginTop: 4 }}>
+                <input
+                  type="password"
+                  className="search-input"
+                  autoComplete="new-password"
+                  value={newPassphrase}
+                  onChange={(e) => {
+                    setNewPassphrase(e.target.value);
+                    setPassErr("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !busySetup) void handleSavePassphrase();
+                  }}
+                  placeholder={`Create password (${minPassphraseLength}+ chars)`}
+                />
+                <label className="check-line" style={{ fontSize: 13, color: "#334155", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={rememberOnDevice}
+                    onChange={(e) => setRememberOnDevice(e.target.checked)}
+                    style={{ width: 16, height: 16, accentColor: "#0D9488" }}
+                  />
+                  Remember on this device
+                </label>
+                {passErr && <div className="inline-error" role="alert">{passErr}</div>}
+                <button
+                  type="button"
+                  className="btn btn-primary narada-onboard-btn"
+                  disabled={busySetup}
+                  onClick={() => void handleSavePassphrase()}
+                >
+                  {busySetup ? "Saving…" : "Save & Continue"}
                 </button>
               </div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                {signedIn && (
-                  <input
-                    type="password"
-                    className="search-input"
-                    style={{ flex: "1 1 160px", minWidth: 0 }}
-                    placeholder="v1 passcode (if cloud PANs locked)"
-                    value={v1Passcode}
-                    onChange={(e) => setV1Passcode(e.target.value)}
-                  />
-                )}
+            </div>
+          )}
+
+          {onboardingStep === "no_pans" && (
+            <div className="narada-onboard-card">
+              <div className="narada-onboard-icon">
+                <KeyRound size={22} color="#0F172A" />
+              </div>
+              <div className="narada-onboard-title">No saved PANs yet</div>
+              <div className="narada-onboard-sub">
+                Import your saved PANs from v1 or add an investor PAN to check in one tap.
+              </div>
+              <div className="form-stack" style={{ width: "100%", marginTop: 4 }}>
                 <button
-                  className="btn btn-sm btn-teal"
+                  type="button"
+                  className="btn btn-primary narada-onboard-btn"
                   disabled={busySetup}
                   onClick={async () => {
                     setBusySetup(true);
                     setRecoveryMsg("");
+                    setErrorMsg("");
                     try {
-                      const msg = await onRecoverV1Pans(v1Passcode || undefined);
+                      const msg = await onRecoverV1Pans(v1Passcode.trim() || undefined);
                       setRecoveryMsg(msg);
-                      setV1Passcode("");
                     } catch (err: unknown) {
-                      setRecoveryMsg(err instanceof Error ? err.message : "Recovery failed.");
+                      setRecoveryMsg(err instanceof Error ? err.message : "Could not import PANs.");
                     } finally {
                       setBusySetup(false);
                     }
                   }}
                 >
-                  Recover saved PANs from v1
+                  {busySetup ? "Importing…" : "Import PANs from v1"}
                 </button>
+                <button
+                  type="button"
+                  className="btn narada-onboard-btn"
+                  onClick={() => setSavePansExpanded((s) => !s)}
+                >
+                  Add Investor PAN
+                </button>
+                <button
+                  type="button"
+                  className="narada-link-btn"
+                  onClick={() => setShowV1Passcode((s) => !s)}
+                >
+                  {showV1Passcode ? "Hide v1 sync passcode" : "Have a v1 sync passcode?"}
+                </button>
+                {showV1Passcode && (
+                  <input
+                    type="password"
+                    className="search-input"
+                    value={v1Passcode}
+                    onChange={(e) => setV1Passcode(e.target.value)}
+                    placeholder="Optional v1 cloud passcode"
+                  />
+                )}
+                {recoveryMsg && (
+                  <div style={{ fontSize: 12, color: "#0F766E", textAlign: "center" }}>{recoveryMsg}</div>
+                )}
+                {errorMsg && <div className="inline-error" role="alert">{errorMsg}</div>}
               </div>
-              {recoveryMsg && <div style={{ fontSize: 12, color: "#334155" }}>{recoveryMsg}</div>}
-              {savePansExpanded && (
-                <div className="form-stack" style={{ marginTop: 6 }}>
-                  {missingPanInvestors.map((inv) => {
-                    const draft = panDrafts[inv.id] ?? "";
-                    const valid = isValidPan(draft);
-                    return (
-                      <div key={inv.id} style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        <div style={{ fontSize: 12, flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {inv.fullName}
-                        </div>
-                        <input
-                          className="search-input"
-                          style={{ width: 126 }}
-                          autoCapitalize="characters"
-                          maxLength={10}
-                          placeholder="ABCDE1234F"
-                          value={draft}
-                          onChange={(e) =>
-                            setPanDrafts((prev) => ({ ...prev, [inv.id]: e.target.value.toUpperCase() }))
-                          }
-                        />
+              {savePansExpanded && <div style={{ width: "100%", marginTop: 6 }}>{renderQuickAddPans()}</div>}
+            </div>
+          )}
+
+          {/* ACTIVE / RESULTS VIEW (Narada Experience) */}
+          {onboardingStep === null && (
+            <>
+              {/* Compact Top Bar: Quiet Registrar Badge + Refresh / Stop */}
+              <div className="narada-topbar">
+                <button
+                  type="button"
+                  className="narada-reg-trigger"
+                  onClick={() => {
+                    const next = !companyPickerOpen;
+                    setCompanyPickerOpen(next);
+                    if (next && registrar && availableCompanies.length === 0) {
+                      void fetchRegistrarCompanies(registrar, false);
+                    }
+                  }}
+                >
+                  <span className="narada-reg-label">
+                    {registrar ? REGISTRAR_SHORT[registrar] : "Pick registrar"}
+                    {selectedCompany ? ` · ${selectedCompany.name}` : ""}
+                  </span>
+                  <span className="narada-reg-change">Change</span>
+                </button>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                  {running ? (
+                    <button type="button" className="btn btn-sm" onClick={stopActiveRun}>
+                      <Square size={12} /> Stop
+                    </button>
+                  ) : (
+                    <>
+                      {failedInvestorIds.length > 0 && (
                         <button
-                          className="btn btn-sm btn-primary"
-                          disabled={!valid || busySetup}
-                          onClick={async () => {
-                            setBusySetup(true);
-                            try {
-                              await onSaveSinglePan(inv.id, normalizePan(draft));
-                              setPanDrafts((prev) => {
-                                const next = { ...prev };
-                                delete next[inv.id];
-                                return next;
-                              });
-                            } finally {
-                              setBusySetup(false);
-                            }
-                          }}
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => void executeCheck({ onlyInvestorIds: new Set(failedInvestorIds) })}
                         >
-                          Save
+                          Retry ({failedInvestorIds.length})
                         </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void executeCheck()}
+                        disabled={activeTargets.length === 0}
+                      >
+                        <RefreshCw size={13} /> Refresh
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Expandable Registrar & Company Picker (only when tapped or auto-match failed) */}
+              {companyPickerOpen && (
+                <div className="narada-subcard">
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {(["mufg", "kfintech", "bigshare"] as SupportedRegistrar[]).map((reg) => (
+                      <button
+                        key={reg}
+                        type="button"
+                        className={`pill ${registrar === reg ? "active" : ""}`}
+                        onClick={() => void handleSelectRegistrar(reg)}
+                      >
+                        {REGISTRAR_SHORT[reg]}
+                      </button>
+                    ))}
+                  </div>
+                  {registrar && (
+                    <>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <div style={{ position: "relative", flex: 1 }}>
+                          <Search
+                            size={13}
+                            color="#94A3B8"
+                            style={{ position: "absolute", left: 10, top: "50%", transform: "translateY(-50%)" }}
+                          />
+                          <input
+                            type="text"
+                            className="search-input"
+                            style={{ paddingLeft: 30 }}
+                            placeholder={`Search ${REGISTRAR_SHORT[registrar]} IPOs…`}
+                            value={companySearch}
+                            onChange={(e) => setCompanySearch(e.target.value)}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          disabled={loadingCompanies}
+                          onClick={() => void fetchRegistrarCompanies(registrar, true)}
+                          aria-label="Reload IPO list"
+                        >
+                          <RefreshCw size={13} />
+                        </button>
+                      </div>
+                      <div className="narada-company-list">
+                        {loadingCompanies ? (
+                          <div style={{ padding: 10, fontSize: 12, color: "#64748B" }}>
+                            Loading {REGISTRAR_SHORT[registrar]} list…
+                          </div>
+                        ) : filteredCompanies.length === 0 ? (
+                          <div style={{ padding: 10, fontSize: 12, color: "#64748B" }}>
+                            No matching IPOs on {REGISTRAR_SHORT[registrar]}.
+                          </div>
+                        ) : (
+                          filteredCompanies.map((comp) => (
+                            <button
+                              key={comp.id}
+                              type="button"
+                              className={`narada-company-item ${selectedCompany?.id === comp.id ? "selected" : ""}`}
+                              onClick={() => handlePickCompany(comp)}
+                            >
+                              {comp.name}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* Narada-Style Summary Strip */}
+              <div className="narada-summary-strip">
+                <div className="narada-stat-pill stat-allotted">
+                  <span className="narada-stat-num">{counts.allotted}</span>
+                  <span className="narada-stat-lbl">Allotted</span>
+                </div>
+                <div className="narada-stat-pill stat-not-allotted">
+                  <span className="narada-stat-num">{counts.notAllotted}</span>
+                  <span className="narada-stat-lbl">Not Allotted</span>
+                </div>
+                {running ? (
+                  <div className="narada-stat-pill stat-checking">
+                    <span className="narada-stat-num">
+                      {progress.done}/{progress.total || activeTargets.length}
+                    </span>
+                    <span className="narada-stat-lbl">{retrying ? "Retrying…" : "Checking…"}</span>
+                  </div>
+                ) : (
+                  <div className="narada-stat-pill stat-muted">
+                    <span className="narada-stat-num">{counts.didNotApply}</span>
+                    <span className="narada-stat-lbl">Not Applied</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Compact Scope Toggle + Quiet Missing PAN link */}
+              <div className="narada-scope-row">
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={`seg-btn ${scope === "all" ? "active" : ""}`}
+                    onClick={() => setScope("all")}
+                  >
+                    All PANs ({allSavedTargets.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${scope === "applied" ? "active" : ""}`}
+                    onClick={() => setScope("applied")}
+                  >
+                    Applied ({appliedSavedTargets.length})
+                  </button>
+                </div>
+                {missingPanInvestors.length > 0 && (
+                  <button
+                    type="button"
+                    className="narada-link-btn"
+                    onClick={() => setSavePansExpanded((s) => !s)}
+                  >
+                    + {missingPanInvestors.length} missing PAN
+                  </button>
+                )}
+              </div>
+
+              {savePansExpanded && renderQuickAddPans()}
+
+              {/* Concise Error / Notice Banner (only when needed) */}
+              {errorMsg && (
+                <div className="inline-error" role="alert">
+                  {errorMsg}
+                </div>
+              )}
+              {!errorMsg && noticeMsg && (
+                <div className="narada-notice">{noticeMsg}</div>
+              )}
+
+              {/* Clean Scannable 1-Row-Per-Investor List */}
+              {(visibleMainRows.length > 0 || pendingTargets.length > 0) && (
+                <div className="narada-list">
+                  {visibleMainRows.map((row) => {
+                    const subDetail = renderRowSubDetail(row);
+                    return (
+                      <div key={row.rowKey} className="narada-row">
+                        <div className="narada-row-main">
+                          {row.selectable && (
+                            <input
+                              type="checkbox"
+                              checked={row.selected}
+                              onChange={() => handleToggleRow(row.rowKey)}
+                              aria-label={`Select ${row.investorFullName}`}
+                              className="narada-row-check"
+                            />
+                          )}
+                          <div className="narada-row-info">
+                            <div className="narada-row-name">{row.investorFullName}</div>
+                            <div className="narada-row-meta">
+                              <span className="mono">{row.maskedPan}</span>
+                              {subDetail && <span> · {subDetail}</span>}
+                            </div>
+                          </div>
+                          <div className="narada-row-right">
+                            {renderRowStatusPill(row)}
+                          </div>
+                        </div>
+
+                        {row.needsManualPick && row.candidateRecords && row.candidateRecords.length > 0 && (
+                          <div className="narada-row-actions">
+                            <span style={{ fontSize: 11, color: "#92400E", fontWeight: 600 }}>Pick shares:</span>
+                            {row.candidateRecords.map((rec, idx) => (
+                              <button
+                                key={`${rec.allottedShares}-${idx}`}
+                                type="button"
+                                className="pill"
+                                onClick={() => handleManualPick(row.rowKey, rec.allottedShares)}
+                              >
+                                {rec.allottedShares} sh
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {row.group === "allotted" && !row.hasApplication && (
+                          <div className="narada-row-actions">
+                            <button
+                              type="button"
+                              className="narada-link-btn"
+                              onClick={() => onLogUnappliedApplication(ipo.id, row.investorId)}
+                            >
+                              + Log in Applications
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
-                </div>
-              )}
-            </div>
-          )}
 
-          {/* Scope Selector & Primary Run / Stop Controls */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div className="pill-row">
-              <button
-                className={`pill ${scope === "all" ? "active" : ""}`}
-                disabled={running}
-                onClick={() => setScope("all")}
-              >
-                All saved PANs ({allSavedTargets.length})
-              </button>
-              <button
-                className={`pill ${scope === "applied" ? "active" : ""}`}
-                disabled={running}
-                onClick={() => setScope("applied")}
-              >
-                Applied ({appliedSavedTargets.length})
-              </button>
-            </div>
-
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {!running ? (
-                <button
-                  className="btn btn-primary"
-                  style={{ flex: 1 }}
-                  disabled={!signedIn || !hasPassphrase || activeTargets.length === 0}
-                  onClick={() => void executeCheck()}
-                >
-                  <Search size={15} /> Check {activeTargets.length} PAN{activeTargets.length === 1 ? "" : "s"}
-                </button>
-              ) : (
-                <button className="btn btn-danger" style={{ flex: 1 }} onClick={stopActiveRun}>
-                  <Square size={14} /> Stop ({progress.done}/{progress.total})
-                </button>
-              )}
-              {!running && failedInvestorIds.length > 0 && (
-                <button
-                  className="btn btn-teal"
-                  onClick={() => void executeCheck({ onlyInvestorIds: new Set(failedInvestorIds) })}
-                >
-                  <RefreshCw size={14} /> Retry failed ({failedInvestorIds.length})
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Live Progress Bar */}
-          {running && progress.total > 0 && (
-            <div className="card" style={{ padding: 10 }}>
-              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>
-                {retrying ? "Retrying rate-limited PANs..." : `Checking ${progress.done} of ${progress.total} PANs...`}
-              </div>
-              <div style={{ height: 6, background: "#E2E8F0", borderRadius: 999, overflow: "hidden" }}>
-                <div
-                  style={{
-                    height: "100%",
-                    width: `${Math.min(100, Math.round((progress.done / progress.total) * 100))}%`,
-                    background: "#0D9488",
-                    transition: "width 180ms ease",
-                  }}
-                />
-              </div>
-            </div>
-          )}
-
-          {statusMsg && <div style={{ fontSize: 12, color: "#334155" }}>{statusMsg}</div>}
-          {errorMsg && (
-            <div className="card" style={{ padding: 10, background: "#FEF2F2", borderColor: "#FECACA", color: "#991B1B", fontSize: 12 }}>
-              {errorMsg}
-            </div>
-          )}
-
-          {/* 1-Line Summary Bar */}
-          {previewRows.length > 0 && (
-            <div className="card" style={{ padding: 10, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12, fontWeight: 600 }}>
-              <span className="badge badge-green">{counts.allotted} Allotted</span>
-              <span className="badge badge-slate">{counts.notAllotted} Not Allotted</span>
-              {counts.verification > 0 && <span className="badge badge-amber">{counts.verification} Verification Req.</span>}
-              {counts.error > 0 && <span className="badge badge-red">{counts.error} Unavailable</span>}
-              <span className="badge badge-slate">{counts.didNotApply} Not Found</span>
-              {checkedAt && (
-                <span style={{ fontSize: 11, fontWeight: 400, color: "#64748B", marginLeft: "auto" }}>
-                  {new Date(checkedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Sorted Result Cards (Allotted -> Verification/Error -> Not Allotted) */}
-          {visibleMainRows.map((row) => {
-            const toneClass =
-              row.group === "allotted"
-                ? "badge-green"
-                : row.group === "verification_required"
-                ? "badge-amber"
-                : row.group === "error"
-                ? "badge-red"
-                : "badge-slate";
-            const statusLabel =
-              row.group === "allotted"
-                ? `Allotted ${row.allottedShares} sh`
-                : row.group === "verification_required"
-                ? row.needsManualPick
-                  ? "Select bid outcome"
-                  : "Verification Required"
-                : row.group === "error"
-                ? "Unavailable"
-                : "Not Allotted";
-
-            return (
-              <div key={row.rowKey} className="card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 6 }}>
-                <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-                  {row.selectable && (
-                    <input
-                      type="checkbox"
-                      checked={row.selected}
-                      onChange={() => handleToggleRow(row.rowKey)}
-                      style={{ marginTop: 3, width: 16, height: 16 }}
-                    />
-                  )}
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 14, fontWeight: 700, wordBreak: "break-word" }}>
-                      {row.investorFullName}
-                    </div>
-                    <div style={{ fontSize: 11, color: "#64748B" }}>
-                      PAN {row.maskedPan}
-                      {row.category ? ` · ${row.category.toUpperCase()} · ${row.sharesApplied} sh applied` : ""}
-                    </div>
-                  </div>
-                  <span className={`badge ${toneClass}`} style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 4 }}>
-                    {row.group === "allotted" && <CheckCircle2 size={12} />}
-                    {row.group === "verification_required" && <AlertTriangle size={12} />}
-                    {row.group === "error" && <XCircle size={12} />}
-                    {statusLabel}
-                  </span>
-                </div>
-
-                {/* Unapplied investor with registrar hit */}
-                {!row.hasApplication && (
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
-                    <span style={{ color: row.group === "allotted" ? "#15803D" : "#64748B", fontWeight: row.group === "allotted" ? 600 : 400 }}>
-                      {row.group === "allotted"
-                        ? "Allotted — No application recorded yet"
-                        : "No application logged in this IPO"}
-                    </span>
-                    <button
-                      className="btn btn-sm"
-                      onClick={() => onLogUnappliedApplication(ipo.id, row.investorId)}
-                    >
-                      Log application?
-                    </button>
-                  </div>
-                )}
-
-                {/* Draft badge */}
-                {row.hasApplication && row.isDraft && (
-                  <div style={{ fontSize: 11, color: "#B45309", fontWeight: 600 }}>
-                    Draft — applying will mark submitted
-                  </div>
-                )}
-
-                {/* Protected authoritative / manual result pill */}
-                {row.protectedReason && (
-                  <div style={{ fontSize: 11, color: "#0D9488", fontWeight: 600 }}>
-                    {row.protectedReason}
-                  </div>
-                )}
-
-                {/* Applied + not_found explanation */}
-                {row.hasApplication && row.workerStatus === "not_found" && !row.needsManualPick && (
-                  <div style={{ fontSize: 11, color: "#92400E" }}>
-                    No registrar record found. Blocked capital stays untouched until verified manually.
-                  </div>
-                )}
-
-                {/* Error message */}
-                {row.error && (
-                  <div style={{ fontSize: 11, color: "#B91C1C" }}>{row.error}</div>
-                )}
-
-                {/* Multi-bid same-share tie manual pick */}
-                {row.needsManualPick && row.hasApplication && row.candidateRecords && row.candidateRecords.length > 0 && (
-                  <div style={{ background: "#FFFBEB", padding: 8, borderRadius: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: "#92400E" }}>
-                      Ambiguous or unmatched registrar record — pick outcome for this bid:
-                    </div>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {[...new Set(row.candidateRecords.map((c) => c.allottedShares))].map((sh) => (
-                        <button
-                          key={sh}
-                          className="btn btn-sm"
-                          onClick={() => handleManualPick(row.rowKey, sh)}
-                        >
-                          {sh > 0 ? `Allotted ${sh} sh` : "Not Allotted (0 sh)"}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-
-          {/* Collapsed "Did not apply / Not found" group */}
-          {didNotApplyRows.length > 0 && (
-            <div className="card" style={{ padding: 10 }}>
-              <button
-                className="btn btn-sm"
-                style={{ width: "100%", justifyContent: "space-between", background: "transparent", border: "none", padding: 4 }}
-                onClick={() => setDidNotApplyExpanded((v) => !v)}
-              >
-                <span style={{ fontWeight: 600, color: "#475569" }}>
-                  Not found / Did not apply ({didNotApplyRows.length})
-                </span>
-                {didNotApplyExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-              </button>
-              {didNotApplyExpanded && (
-                <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 6 }}>
-                  {didNotApplyRows.map((row) => (
-                    <div key={row.rowKey} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, paddingTop: 6, borderTop: "1px solid #F1F5F9" }}>
-                      <span style={{ fontWeight: 500 }}>{row.investorFullName}</span>
-                      <span style={{ color: "#64748B" }}>{row.maskedPan}</span>
+                  {/* Live pending rows while checking */}
+                  {pendingTargets.map((t) => (
+                    <div key={`pending-${t.investor.id}`} className="narada-row">
+                      <div className="narada-row-main">
+                        <div className="narada-row-info">
+                          <div className="narada-row-name">{t.investor.fullName}</div>
+                          <div className="narada-row-meta">
+                            <span className="mono">{t.investor.maskedPan}</span>
+                          </div>
+                        </div>
+                        <div className="narada-row-right">
+                          <span className="narada-status-pill pill-checking">Checking</span>
+                        </div>
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
-            </div>
+
+              {/* Collapsed Not Applied Section */}
+              {didNotApplyRows.length > 0 && (
+                <div className="narada-list">
+                  <button
+                    type="button"
+                    className="narada-collapse-trigger"
+                    onClick={() => setDidNotApplyExpanded((e) => !e)}
+                  >
+                    <span>Not applied ({didNotApplyRows.length})</span>
+                    {didNotApplyExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  </button>
+                  {didNotApplyExpanded &&
+                    didNotApplyRows.map((row) => (
+                      <div key={row.rowKey} className="narada-row">
+                        <div className="narada-row-main">
+                          <div className="narada-row-info">
+                            <div className="narada-row-name">{row.investorFullName}</div>
+                            <div className="narada-row-meta">
+                              <span className="mono">{row.maskedPan}</span>
+                            </div>
+                          </div>
+                          <div className="narada-row-right">
+                            <span className="narada-status-pill pill-muted">Not Applied</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </>
           )}
         </div>
 
-        {/* Sticky Bottom Apply Bar */}
-        <div className="narada-footer">
-          <button
-            className="btn btn-primary"
-            style={{ width: "100%" }}
-            disabled={selectedCount === 0 || running}
-            onClick={handleApply}
-          >
-            Apply {selectedCount} result{selectedCount === 1 ? "" : "s"} to Applications
-          </button>
-        </div>
+        {/* Smart Sticky Bottom Bar — ONLY shown when there are actual updates ready to save */}
+        {onboardingStep === null && selectedCount > 0 && (
+          <div className="narada-footer">
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ width: "100%", minHeight: 46, fontSize: 14, fontWeight: 700 }}
+              onClick={handleApply}
+            >
+              Save {selectedCount} {selectedCount === 1 ? "update" : "updates"} to Applications
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

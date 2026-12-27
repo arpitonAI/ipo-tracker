@@ -42,6 +42,17 @@ import {
   verifyEncryptedPanPersistence,
 } from "../services/localState";
 import { buildCloudVaultDocument, decryptCloudVaultDocument, loadLocalEncryptedCache } from "../services/firebaseSync";
+import {
+  clearRememberedPassphrase,
+  createInMemoryKeyStore,
+  hasRememberedPassphraseRecord,
+  isRememberOnDeviceEnabled,
+  loadRememberedPassphrase,
+  REMEMBERED_PASSPHRASE_STORAGE,
+  saveRememberedPassphrase,
+  setRememberOnDeviceEnabled,
+  shouldRunIdleAutoLock,
+} from "../services/rememberedPassphrase";
 
 function makeMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -1474,5 +1485,90 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
         expect(row.selectable).toBe(true);
       }
     }
+  });
+
+  it("#141 One-time remembered vault passphrase wraps with non-extractable AES-GCM key, auto-unlocks silently on reload, and disables idle auto-lock when active", async () => {
+    const storage = makeMemoryStorage();
+    const keyStore = createInMemoryKeyStore();
+    const pass = "ArpitVault#2026";
+
+    // Default preference is Remember ON
+    expect(isRememberOnDeviceEnabled(storage)).toBe(true);
+    expect(hasRememberedPassphraseRecord(storage)).toBe(false);
+
+    // Save passphrase-encrypted local cache containing PANs
+    const engine = new CapitalLedgerEngine();
+    engine.addInvestor(makeInvestor("INV-1", "Arpit Khandelwal"));
+    engine.setInvestorPan("INV-1", "ABCDE1234F");
+    await persistLocalMutation({
+      snapshot: engine.exportState(),
+      passphrase: pass,
+      deviceKey: false,
+      baseRevision: 1,
+      deviceId: "dev-phone",
+      nowIso: "2026-12-27T18:00:00+05:30",
+      storage,
+    });
+
+    // Wrap & persist remembered passphrase with non-extractable WebCrypto AES-GCM key
+    const saved = await saveRememberedPassphrase(pass, { storage, keyStore });
+    expect(saved).toBe(true);
+    expect(hasRememberedPassphraseRecord(storage)).toBe(true);
+
+    // Ciphertext in localStorage must NEVER contain plaintext passphrase
+    const rawStored = storage.getItem(REMEMBERED_PASSPHRASE_STORAGE) ?? "";
+    expect(rawStored).not.toContain(pass);
+    const wrapKey = await keyStore.getKey();
+    expect(wrapKey).not.toBeNull();
+    expect(wrapKey!.extractable).toBe(false);
+
+    // Simulated reload: silently unwrap passphrase and decrypt passphrase-protected local cache
+    const reloadedPass = await loadRememberedPassphrase({ storage, keyStore });
+    expect(reloadedPass).toBe(pass);
+    const cache = loadLocalEncryptedCache(storage)!;
+    expect(isLocalDeviceKeyPayload(cache.encryptedPayload)).toBe(false);
+    const restoredSnap = await decryptLocalCacheSnapshot(cache, reloadedPass!);
+    expect(restoredSnap.panVault?.pans["INV-1"]).toBe("ABCDE1234F");
+
+    // 5-minute idle auto-lock is disabled while Remember on this device is active,
+    // and enabled again when Remember is off or not saved.
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: false, rememberedActive: true })).toBe(false);
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: false, rememberedActive: false })).toBe(true);
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: false, locked: false, rememberedActive: false })).toBe(false);
+
+    // Preference toggle persists cleanly
+    setRememberOnDeviceEnabled(false, storage);
+    expect(isRememberOnDeviceEnabled(storage)).toBe(false);
+  });
+
+  it("#142 Manual Lock, Forget on this device, and Google Sign-Out wipe remembered key + ciphertext and re-engage passphrase gate", async () => {
+    const storage = makeMemoryStorage();
+    const keyStore = createInMemoryKeyStore();
+    const pass = "ArpitVault#2026";
+
+    const engine = new CapitalLedgerEngine();
+    engine.addInvestor(makeInvestor("INV-1", "Arpit Khandelwal"));
+    engine.setInvestorPan("INV-1", "ABCDE1234F");
+    await persistLocalMutation({
+      snapshot: engine.exportState(),
+      passphrase: pass,
+      deviceKey: false,
+      baseRevision: 1,
+      deviceId: "dev-phone",
+      nowIso: "2026-12-27T18:00:00+05:30",
+      storage,
+    });
+    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass);
+
+    // Clearing remembered passphrase wipes BOTH localStorage ciphertext AND wrapping key
+    await clearRememberedPassphrase({ storage, keyStore });
+    expect(hasRememberedPassphraseRecord(storage)).toBe(false);
+    expect(storage.getItem(REMEMBERED_PASSPHRASE_STORAGE)).toBeNull();
+    expect(await keyStore.getKey()).toBeNull();
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+
+    // After wipe, lock/sign-out still engages the blocking passphrase vault gate
+    expect(shouldRequirePassphraseOnLockOrSignOut({ hasSavedPans: false, storage })).toBe(true);
   });
 });

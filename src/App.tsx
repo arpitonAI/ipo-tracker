@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Building2,
+  ClipboardCheck,
   CheckCircle2,
   Clock,
   Cloud,
@@ -36,6 +38,15 @@ import {
 import { computePanHash, isValidPan, maskPan, normalizePan } from "./engine/hash";
 import { AllotmentCheckerSheet } from "./components/AllotmentCheckerSheet";
 import { applyAllotmentPreviewToEngine } from "./services/allotmentRunner";
+import {
+  clearRememberedPassphrase,
+  hasRememberedPassphraseRecord,
+  isRememberOnDeviceEnabled,
+  loadRememberedPassphrase,
+  saveRememberedPassphrase,
+  setRememberOnDeviceEnabled,
+  shouldRunIdleAutoLock,
+} from "./services/rememberedPassphrase";
 import {
   buildCloudVaultDocument,
   completeRedirectSignIn,
@@ -308,6 +319,14 @@ export default function App({ clock }: AppProps = {}) {
   // Auto-lock after 5 minutes of inactivity
   const [locked, setLocked] = useState(false);
   const [autoLockEnabled, setAutoLockEnabled] = useState(true);
+  const [rememberDevice, setRememberDevice] = useState<boolean>(() => isRememberOnDeviceEnabled());
+  const rememberDeviceRef = useRef<boolean>(rememberDevice);
+  const updateRememberDevice = (next: boolean) => {
+    rememberDeviceRef.current = next;
+    setRememberDevice(next);
+    setRememberOnDeviceEnabled(next);
+  };
+  const [hasRememberedKey, setHasRememberedKey] = useState<boolean>(() => hasRememberedPassphraseRecord());
 
   // Account, Live Multi-Device Sync & Encrypted Backup/Restore Drawer (top-right)
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
@@ -900,6 +919,7 @@ export default function App({ clock }: AppProps = {}) {
 
   useEffect(() => {
     // Restore the actual persisted local snapshot (not just metadata) before any cloud sync decision.
+    let cancelled = false;
     const cached = loadLocalEncryptedCache();
     if (cached) {
       updateBaseRevision(cached.baseRevision);
@@ -907,25 +927,70 @@ export default function App({ clock }: AppProps = {}) {
       const deviceKey = readLocalVaultKey();
       if (isLocalDeviceKeyPayload(cached.encryptedPayload) && deviceKey) {
         void decryptLocalCacheSnapshot(cached, deviceKey)
-          .then((snap) => {
+          .then(async (snap) => {
+            if (cancelled) return;
             engine.restoreState(snap);
             setHasUserData(true);
             localRestoreStateRef.current = "done";
+            const remembered = await loadRememberedPassphrase();
+            if (!cancelled && remembered && remembered.length >= MIN_PASSPHRASE_LENGTH) {
+              setSyncPassphrase(remembered);
+              syncPassphraseRef.current = remembered;
+              setHasRememberedKey(true);
+            }
             setLocalRestoreTick((t) => t + 1);
             refresh();
           })
           .catch(() => {
+            if (cancelled) return;
             // Stays "pending": the saved vault is unresolved until the user restores it.
             setLocalRestoreNeeded(true);
             setLocalRestoreError("Saved data on this device could not be decrypted automatically. Enter your vault passphrase to restore it.");
           });
       } else {
-        setLocalRestoreNeeded(true);
+        // Try silent unlock using the non-extractable WebCrypto wrapped passphrase on this device.
+        void loadRememberedPassphrase()
+          .then(async (remembered) => {
+            if (cancelled) return;
+            if (remembered && remembered.length >= MIN_PASSPHRASE_LENGTH) {
+              try {
+                const snap = await decryptLocalCacheSnapshot(cached, remembered);
+                if (cancelled) return;
+                engine.restoreState(snap);
+                setHasUserData(true);
+                setSyncPassphrase(remembered);
+                syncPassphraseRef.current = remembered;
+                setHasRememberedKey(true);
+                setLocalRestoreNeeded(false);
+                localRestoreStateRef.current = "done";
+                setLocalRestoreTick((t) => t + 1);
+                refresh();
+                return;
+              } catch {
+                await clearRememberedPassphrase();
+                if (!cancelled) setHasRememberedKey(false);
+              }
+            }
+            if (!cancelled) setLocalRestoreNeeded(true);
+          })
+          .catch(() => {
+            if (!cancelled) setLocalRestoreNeeded(true);
+          });
       }
     } else {
       localRestoreStateRef.current = "done";
+      void loadRememberedPassphrase().then((remembered) => {
+        if (!cancelled && remembered && remembered.length >= MIN_PASSPHRASE_LENGTH) {
+          setSyncPassphrase(remembered);
+          syncPassphraseRef.current = remembered;
+          setHasRememberedKey(true);
+        }
+      });
       setLocalRestoreTick((t) => t + 1);
     }
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
 
@@ -970,9 +1035,18 @@ export default function App({ clock }: AppProps = {}) {
       setLocalRestoreNeeded(false);
       setLocalRestoreError(null);
       localRestoreStateRef.current = "done";
-      if (localRestorePassphrase.length >= MIN_PASSPHRASE_LENGTH && !syncPassphraseRef.current) {
-        setSyncPassphrase(localRestorePassphrase);
-        syncPassphraseRef.current = localRestorePassphrase;
+      if (localRestorePassphrase.length >= MIN_PASSPHRASE_LENGTH) {
+        if (!syncPassphraseRef.current) {
+          setSyncPassphrase(localRestorePassphrase);
+          syncPassphraseRef.current = localRestorePassphrase;
+        }
+        if (rememberDevice) {
+          const saved = await saveRememberedPassphrase(localRestorePassphrase);
+          setHasRememberedKey(saved);
+        } else {
+          await clearRememberedPassphrase();
+          setHasRememberedKey(false);
+        }
       }
       setLocalRestorePassphrase("");
       setLocalRestoreTick((t) => t + 1);
@@ -999,8 +1073,12 @@ export default function App({ clock }: AppProps = {}) {
    * saved PANs or a passphrase-protected local cache exist, wipes in-memory engine state and
    * engages the blocking .vault-gate so unlocking cryptographically re-decrypts from disk.
    */
-  const lockVaultAndWipeMemory = (reason: "autolock" | "signout") =>
-    performVaultLockOrSignOut(reason, {
+  const lockVaultAndWipeMemory = (reason: "autolock" | "signout", clearRemembered = false) => {
+    if (clearRemembered || reason === "signout") {
+      void clearRememberedPassphrase();
+      setHasRememberedKey(false);
+    }
+    return performVaultLockOrSignOut(reason, {
       abortActiveRun: () => {
         if (allotmentAbortRef.current) {
           allotmentAbortRef.current.abort();
@@ -1034,11 +1112,12 @@ export default function App({ clock }: AppProps = {}) {
       },
       setAppLocked: () => setLocked(true),
     });
+  };
 
   const handleGoogleSignOut = async () => {
     try {
       await signOutFromGoogle();
-      const gated = lockVaultAndWipeMemory("signout");
+      const gated = lockVaultAndWipeMemory("signout", true);
       setSyncPassphrase("");
       syncPassphraseRef.current = "";
       setSyncStatus("signed_out");
@@ -1278,7 +1357,15 @@ export default function App({ clock }: AppProps = {}) {
   };
 
   useEffect(() => {
-    if (!autoLockEnabled || locked) return;
+    if (
+      !shouldRunIdleAutoLock({
+        autoLockEnabled,
+        locked,
+        rememberedActive: rememberDevice && hasRememberedKey,
+      })
+    ) {
+      return;
+    }
     const KEY = "ipo-tracker-v2-last-activity";
     const mark = () => {
       const now = Date.now();
@@ -1316,7 +1403,7 @@ export default function App({ clock }: AppProps = {}) {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [autoLockEnabled, locked]);
+  }, [autoLockEnabled, locked, rememberDevice, hasRememberedKey]);
 
   if (locked) {
     return (
@@ -1371,6 +1458,19 @@ export default function App({ clock }: AppProps = {}) {
               }}
               placeholder="Vault passphrase"
             />
+            <label className="check-line" style={{ fontSize: 13, color: "#334155", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setRememberDevice(next);
+                  setRememberOnDeviceEnabled(next);
+                }}
+                style={{ width: 16, height: 16, accentColor: "#0D9488" }}
+              />
+              Remember on this device
+            </label>
             {localRestoreError && <div className="inline-error" role="alert">{localRestoreError}</div>}
             <button className="btn btn-primary" onClick={() => void handleRestoreLocalCache()}>
               <Unlock size={15} /> Unlock &amp; restore saved data
@@ -1581,13 +1681,48 @@ export default function App({ clock }: AppProps = {}) {
         </div>
 
         <div className="content">
-          <button
-            className="btn btn-primary check-allotment-cta"
-            onClick={() => setCheckerIpoId(activeIpo.id)}
-          >
-            <Search size={16} />
-            Check Allotment{engine.getSavedPanCount() > 0 ? ` (${engine.getSavedPanCount()} saved PANs)` : ""}
-          </button>
+          {(() => {
+            const ipoAppsForCard = allApps.filter((a) => a.ipoId === activeIpo.id);
+            let allottedN = 0;
+            let notAllottedN = 0;
+            let verifyN = 0;
+            const appliedInvIds = new Set<string>();
+            for (const a of ipoAppsForCard) {
+              appliedInvIds.add(a.investorId);
+              if (a.allotmentStatus === "allotted" || a.allotmentStatus === "partial") allottedN++;
+              else if (a.allotmentStatus === "not_allotted") notAllottedN++;
+              else if (a.allotmentStatus === "verification_required") verifyN++;
+            }
+            const savedPanCount = engine.getSavedPanCount();
+            const totalKnown = allottedN + notAllottedN + verifyN;
+            let subtitle = "Check allotment status for your PANs";
+            if (totalKnown > 0) {
+              const parts: string[] = [`${allottedN} allotted`, `${notAllottedN} not allotted`];
+              const poolCount = savedPanCount > 0 ? savedPanCount : engine.investors.size;
+              const notAppliedN = Math.max(0, poolCount - appliedInvIds.size);
+              if (notAppliedN > 0) parts.push(`${notAppliedN} not applied`);
+              if (verifyN > 0) parts.push(`${verifyN} to verify`);
+              subtitle = parts.join(", ");
+            } else if (savedPanCount > 0) {
+              subtitle = `Check all ${savedPanCount} saved PANs in one tap`;
+            }
+            return (
+              <button
+                type="button"
+                className="allotment-action-card check-allotment-cta"
+                onClick={() => setCheckerIpoId(activeIpo.id)}
+              >
+                <span className="allotment-action-icon" aria-hidden="true">
+                  <ClipboardCheck size={19} color="#0F766E" />
+                </span>
+                <span className="allotment-action-text">
+                  <span className="allotment-action-title">Allotment</span>
+                  <span className="allotment-action-sub">{subtitle}</span>
+                </span>
+                <ArrowRight size={17} color="#64748B" className="allotment-action-arrow" aria-hidden="true" />
+              </button>
+            );
+          })()}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <div className="segmented">
               {(["applications", "allotments", "capital"] as IpoSubTab[]).map((t) => (
@@ -3031,11 +3166,41 @@ export default function App({ clock }: AppProps = {}) {
           </div>
 
           {/* 3. Security & Auto-Lock */}
-          <div className="card" style={{ padding: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>Remember password on this device</div>
+                <div style={{ fontSize: 11, color: "#64748B" }}>
+                  {rememberDevice && hasRememberedKey
+                    ? "Active — unlocks automatically without nagging"
+                    : "Unlocks automatically on this device when saved"}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setRememberDevice(next);
+                  setRememberOnDeviceEnabled(next);
+                  if (!next) {
+                    void clearRememberedPassphrase();
+                    setHasRememberedKey(false);
+                  } else if (syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
+                    void saveRememberedPassphrase(syncPassphraseRef.current).then((ok) => setHasRememberedKey(ok));
+                  }
+                }}
+                style={{ width: 18, height: 18, accentColor: "#0D9488" }}
+              />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
               <div>
                 <div style={{ fontSize: 13, fontWeight: 700 }}>5-Minute Auto-Lock</div>
-                <div style={{ fontSize: 11, color: "#64748B" }}>Locks screen after 5m inactivity</div>
+                <div style={{ fontSize: 11, color: "#64748B" }}>
+                  {rememberDevice && hasRememberedKey
+                    ? "Paused while Remember on this device is active"
+                    : "Locks screen after 5m inactivity"}
+                </div>
               </div>
               <input
                 type="checkbox"
@@ -3044,12 +3209,25 @@ export default function App({ clock }: AppProps = {}) {
                 style={{ width: 18, height: 18, accentColor: "#0D9488" }}
               />
             </div>
+            {hasRememberedKey && (
+              <button
+                className="btn btn-sm"
+                style={{ width: "100%" }}
+                onClick={() => {
+                  setAccountDrawerOpen(false);
+                  lockVaultAndWipeMemory("autolock", true);
+                  notify("Forgotten remembered password on this device");
+                }}
+              >
+                Forget remembered password on this device
+              </button>
+            )}
             <button
               className="btn btn-sm"
-              style={{ width: "100%", marginTop: 10 }}
+              style={{ width: "100%" }}
               onClick={() => {
                 setAccountDrawerOpen(false);
-                lockVaultAndWipeMemory("autolock");
+                lockVaultAndWipeMemory("autolock", true);
               }}
             >
               <Lock size={13} /> Lock App Now
@@ -3511,7 +3689,15 @@ export default function App({ clock }: AppProps = {}) {
     }
     commitLocalMutation();
     await persistChainRef.current;
-    notify("Encrypted PAN vault enabled");
+    const shouldRemember = rememberDeviceRef.current;
+    if (shouldRemember) {
+      const saved = await saveRememberedPassphrase(passphrase);
+      setHasRememberedKey(saved);
+    } else {
+      await clearRememberedPassphrase();
+      setHasRememberedKey(false);
+    }
+    notify(shouldRemember ? "Lock password saved & remembered on this device" : "Lock password saved");
   };
 
   const handleSaveSinglePan = async (investorId: string, pan: string) => {
@@ -3989,7 +4175,7 @@ export default function App({ clock }: AppProps = {}) {
         <button className="nav-btn" onClick={() => setAccountDrawerOpen(true)}>
           <Cloud size={16} color="#64748B" /> Backup &amp; Lock
         </button>
-        <button className="nav-btn" onClick={() => lockVaultAndWipeMemory("autolock")}>
+        <button className="nav-btn" onClick={() => lockVaultAndWipeMemory("autolock", true)}>
           <ShieldCheck size={16} /> Auto-lock (5m)
         </button>
       </aside>
@@ -4218,6 +4404,8 @@ export default function App({ clock }: AppProps = {}) {
           signedIn={Boolean(authUser)}
           hasPassphrase={syncPassphrase.length >= MIN_PASSPHRASE_LENGTH}
           minPassphraseLength={MIN_PASSPHRASE_LENGTH}
+          defaultRememberOnDevice={rememberDevice}
+          onChangeRememberOnDevice={updateRememberDevice}
           getIdToken={async () => {
             const token = await getFirebaseIdToken();
             if (!token) throw new Error("Sign in with Google first.");
