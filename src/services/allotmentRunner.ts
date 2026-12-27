@@ -825,3 +825,131 @@ export function applyAllotmentPreviewToEngine(params: {
 
   return { appliedCount, skippedCount, errors };
 }
+
+/** Guard preventing preview apply while a batch check is still actively running. */
+export function canApplyAllotmentPreview(params: { running: boolean; selectedCount: number }): boolean {
+  return !params.running && params.selectedCount > 0;
+}
+
+/**
+ * Returns deduplicated share-count choices for manual multi-bid resolution.
+ * Enforces row.hasApplication so unlogged investors never show manual-pick controls.
+ */
+export function getManualPickShareOptions(row: AllotmentPreviewRow): number[] {
+  if (!row.hasApplication || !row.needsManualPick || !row.candidateRecords || row.candidateRecords.length === 0) {
+    return [];
+  }
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const rec of row.candidateRecords) {
+    const sh = Math.max(0, Math.floor(rec.allottedShares));
+    if (!seen.has(sh)) {
+      seen.add(sh);
+      out.push(sh);
+    }
+  }
+  return out;
+}
+
+/** Formats allotted share rupee value cleanly (e.g. ₹14,553). */
+export function formatAllotmentRupees(shares: number, pricePerSharePaisa: number): string {
+  if (!Number.isFinite(shares) || shares <= 0 || !Number.isFinite(pricePerSharePaisa) || pricePerSharePaisa <= 0) {
+    return "";
+  }
+  const rupees = (shares * pricePerSharePaisa) / 100;
+  const isWhole = Math.abs(rupees - Math.round(rupees)) < 1e-6;
+  return (
+    "₹" +
+    rupees.toLocaleString("en-IN", {
+      minimumFractionDigits: isWhole ? 0 : 2,
+      maximumFractionDigits: isWhole ? 0 : 2,
+    })
+  );
+}
+
+export interface AllotmentSummaryCounts {
+  allotted: number;
+  notAllotted: number;
+  verification: number;
+  error: number;
+  didNotApply: number;
+  total: number;
+}
+
+/** Reconciles every preview row into mutually exclusive counts that always sum to total. */
+export function summarizeAllotmentRows(rows: AllotmentPreviewRow[]): AllotmentSummaryCounts {
+  let allotted = 0;
+  let notAllotted = 0;
+  let verification = 0;
+  let error = 0;
+  let didNotApply = 0;
+  for (const r of rows) {
+    if (r.group === "allotted") allotted++;
+    else if (r.group === "not_allotted") notAllotted++;
+    else if (r.group === "verification_required") verification++;
+    else if (r.group === "error") error++;
+    else didNotApply++;
+  }
+  return {
+    allotted,
+    notAllotted,
+    verification,
+    error,
+    didNotApply,
+    total: allotted + notAllotted + verification + error + didNotApply,
+  };
+}
+
+/**
+ * Formats a clean, WhatsApp/family-ready allotment summary with ZERO PAN strings
+ * (neither full PANs nor masked PAN tails).
+ */
+export function formatPanFreeAllotmentSummary(params: {
+  ipoName: string;
+  rows: AllotmentPreviewRow[];
+  pricePerSharePaisa: number;
+  checkedAt?: string;
+}): string {
+  const counts = summarizeAllotmentRows(params.rows);
+  const statParts: string[] = [
+    `Allotted: ${counts.allotted}`,
+    `Not Allotted: ${counts.notAllotted}`,
+  ];
+  if (counts.verification > 0) statParts.push(`Verify: ${counts.verification}`);
+  if (counts.error > 0) statParts.push(`Failed: ${counts.error}`);
+  if (counts.didNotApply > 0) statParts.push(`Not Applied: ${counts.didNotApply}`);
+
+  const lines: string[] = [
+    `${params.ipoName} — Allotment Status`,
+    statParts.join(" · "),
+  ];
+
+  const allottedRows = params.rows.filter((r) => r.group === "allotted");
+  if (allottedRows.length > 0) {
+    lines.push("");
+    lines.push("Allotted:");
+    for (const r of allottedRows) {
+      const val = formatAllotmentRupees(r.allottedShares, params.pricePerSharePaisa);
+      const detail =
+        r.allottedShares > 0
+          ? val
+            ? `${r.allottedShares} sh (${val})`
+            : `${r.allottedShares} sh`
+          : "Allotted";
+      lines.push(`• ${r.investorFullName} — ${detail}`);
+    }
+  }
+
+  const verifyRows = params.rows.filter((r) => r.group === "verification_required");
+  if (verifyRows.length > 0) {
+    lines.push("");
+    lines.push("Needs verification:");
+    for (const r of verifyRows) {
+      lines.push(`• ${r.investorFullName}`);
+    }
+  }
+
+  // Strip any accidental PAN or masked-PAN patterns as defense-in-depth
+  const joined = redactPanFromText(lines.join("\n")).replace(/[A-Z*X]{5}\d{4}[A-Z*X]/gi, "[REDACTED]");
+  return joined;
+}

@@ -22,6 +22,11 @@ import {
   applyAllotmentPreviewToEngine,
   BIGSHARE_BATCH_GAP_MS,
   buildAllotmentPreviewRows,
+  canApplyAllotmentPreview,
+  formatAllotmentRupees,
+  formatPanFreeAllotmentSummary,
+  getManualPickShareOptions,
+  summarizeAllotmentRows,
   MAX_AUTO_RETRY_WAIT_MS,
   MAX_RETRY_AFTER_MS,
   mergeRetryAfterMs,
@@ -46,12 +51,16 @@ import {
   clearRememberedPassphrase,
   createInMemoryKeyStore,
   hasRememberedPassphraseRecord,
+  isIdleAutoLockEnabled,
   isRememberOnDeviceEnabled,
   loadRememberedPassphrase,
+  REMEMBERED_PASSPHRASE_AAD,
   REMEMBERED_PASSPHRASE_STORAGE,
   saveRememberedPassphrase,
+  setIdleAutoLockEnabled,
   setRememberOnDeviceEnabled,
   shouldRunIdleAutoLock,
+  type KeyStoreAdapter,
 } from "../services/rememberedPassphrase";
 
 function makeMemoryStorage(): Storage {
@@ -1530,11 +1539,16 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
     const restoredSnap = await decryptLocalCacheSnapshot(cache, reloadedPass!);
     expect(restoredSnap.panVault?.pans["INV-1"]).toBe("ABCDE1234F");
 
-    // 5-minute idle auto-lock is disabled while Remember on this device is active,
-    // and enabled again when Remember is off or not saved.
-    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: false, rememberedActive: true })).toBe(false);
-    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: false, rememberedActive: false })).toBe(true);
-    expect(shouldRunIdleAutoLock({ autoLockEnabled: false, locked: false, rememberedActive: false })).toBe(false);
+    // Explicit 5-minute idle auto-lock preference: defaults OFF when Remember-on-device is ON,
+    // defaults ON when Remember-on-device is OFF, and always honors explicit user toggle.
+    expect(isIdleAutoLockEnabled(storage)).toBe(false);
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: false, locked: false, rememberedActive: true })).toBe(false);
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: false, rememberedActive: true })).toBe(true);
+    expect(shouldRunIdleAutoLock({ autoLockEnabled: true, locked: true, rememberedActive: false })).toBe(false);
+    setIdleAutoLockEnabled(true, storage);
+    expect(isIdleAutoLockEnabled(storage)).toBe(true);
+    setIdleAutoLockEnabled(false, storage);
+    expect(isIdleAutoLockEnabled(storage)).toBe(false);
 
     // Preference toggle persists cleanly
     setRememberOnDeviceEnabled(false, storage);
@@ -1570,5 +1584,258 @@ describe("Narada-style One-Tap Allotment Checker — Security, Ledger & Batch Su
 
     // After wipe, lock/sign-out still engages the blocking passphrase vault gate
     expect(shouldRequirePassphraseOnLockOrSignOut({ hasSavedPans: false, storage })).toBe(true);
+  });
+
+  it("#143 Crypto hardening in rememberedPassphrase.ts: AAD mismatch, bad base64, invalid IV, truncated ct, wrong key, IDB failure, and QuotaExceededError rollback", async () => {
+    const pass = "ArpitVault#2026";
+    const storage = makeMemoryStorage();
+    const keyStore = createInMemoryKeyStore();
+
+    // 1. Valid save & load with AAD
+    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass);
+
+    // 2. AAD mismatch fails decryption (encrypt with same key without AAD -> load must return null)
+    const activeKey = (await keyStore.getKey())!;
+    const rawIv = crypto.getRandomValues(new Uint8Array(12));
+    const ctWithoutAad = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: rawIv },
+      activeKey,
+      new TextEncoder().encode(pass)
+    );
+    const toB64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+    storage.setItem(
+      REMEMBERED_PASSPHRASE_STORAGE,
+      JSON.stringify({ v: 1, iv: toB64(rawIv), ct: toB64(new Uint8Array(ctWithoutAad)) })
+    );
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+
+    // Also test wrong AAD string
+    const ctWrongAad = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: rawIv, additionalData: new TextEncoder().encode(REMEMBERED_PASSPHRASE_AAD + ":tampered") },
+      activeKey,
+      new TextEncoder().encode(pass)
+    );
+    storage.setItem(
+      REMEMBERED_PASSPHRASE_STORAGE,
+      JSON.stringify({ v: 1, iv: toB64(rawIv), ct: toB64(new Uint8Array(ctWrongAad)) })
+    );
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+
+    // 3. Malformed base64 -> null
+    storage.setItem(REMEMBERED_PASSPHRASE_STORAGE, JSON.stringify({ v: 1, iv: "!!!bad!!!", ct: "AAAA" }));
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+
+    // 4. Invalid IV length (11 bytes & 16 bytes) -> null
+    const validCtB64 = toB64(new Uint8Array(32));
+    storage.setItem(
+      REMEMBERED_PASSPHRASE_STORAGE,
+      JSON.stringify({ v: 1, iv: toB64(new Uint8Array(11)), ct: validCtB64 })
+    );
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+    storage.setItem(
+      REMEMBERED_PASSPHRASE_STORAGE,
+      JSON.stringify({ v: 1, iv: toB64(new Uint8Array(16)), ct: validCtB64 })
+    );
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+
+    // 5. Truncated ciphertext (< 16 bytes) -> null
+    storage.setItem(
+      REMEMBERED_PASSPHRASE_STORAGE,
+      JSON.stringify({ v: 1, iv: toB64(new Uint8Array(12)), ct: toB64(new Uint8Array(15)) })
+    );
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+
+    // 6. Wrong key in keyStore -> null
+    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
+    const otherKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    await keyStore.setKey(otherKey);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBeNull();
+
+    // 7. IndexedDB setKey failure -> returns false and leaves prior working envelope intact
+    expect(await saveRememberedPassphrase(pass, { storage, keyStore })).toBe(true);
+    const failingIdbStore: KeyStoreAdapter = {
+      getKey: () => keyStore.getKey(),
+      setKey: async () => {
+        throw new Error("IDB write blocked");
+      },
+      deleteKey: () => keyStore.deleteKey(),
+    };
+    expect(await saveRememberedPassphrase("NewPass#9999", { storage, keyStore: failingIdbStore })).toBe(false);
+    expect(await loadRememberedPassphrase({ storage, keyStore })).toBe(pass);
+
+    // 8. QuotaExceededError on initial save -> returns false AND deletes orphan key
+    const emptyKeyStore = createInMemoryKeyStore();
+    const quotaStorage: Storage = {
+      ...makeMemoryStorage(),
+      setItem() {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      },
+    };
+    expect(await saveRememberedPassphrase(pass, { storage: quotaStorage, keyStore: emptyKeyStore })).toBe(false);
+    expect(await emptyKeyStore.getKey()).toBeNull();
+
+    // 9. QuotaExceededError when replacing an existing working envelope -> rolls back to previous key
+    //    so prior working envelope remains decryptable!
+    const rollbackStorage = makeMemoryStorage();
+    const rollbackKeys = createInMemoryKeyStore();
+    expect(await saveRememberedPassphrase(pass, { storage: rollbackStorage, keyStore: rollbackKeys })).toBe(true);
+    const quotaAfterFirst: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
+      getItem: (k) => rollbackStorage.getItem(k),
+      removeItem: (k) => rollbackStorage.removeItem(k),
+      setItem: () => {
+        throw new DOMException("QuotaExceededError", "QuotaExceededError");
+      },
+    };
+    expect(
+      await saveRememberedPassphrase("ReplacementPass#999", { storage: quotaAfterFirst, keyStore: rollbackKeys })
+    ).toBe(false);
+    expect(await loadRememberedPassphrase({ storage: rollbackStorage, keyStore: rollbackKeys })).toBe(pass);
+  });
+
+  it("#144 App.tsx routes all Remember toggles through updateRememberDevice, persists across all 6 entry points, clears per-IPO cache on lock/sign-out, and shows Unlocking splash", () => {
+    const appPath = path.resolve(__dirname, "../App.tsx");
+    const appSource = fs.readFileSync(appPath, "utf8");
+
+    // No direct checkbox bypass of updateRememberDevice: setRememberDevice & setRememberOnDeviceEnabled
+    // are invoked ONLY inside the single updateRememberDevice helper (exact count = 1 each).
+    expect((appSource.match(/setRememberDevice\(/g) ?? []).length).toBe(1);
+    expect((appSource.match(/setRememberOnDeviceEnabled\(/g) ?? []).length).toBe(1);
+    // All 6 entry points call persistRememberedPassphraseIfEnabled
+    const calls = appSource.match(/persistRememberedPassphraseIfEnabled\(/g) ?? [];
+    expect(calls.length).toBeGreaterThanOrEqual(7); // 6 entry points + updateRememberDevice
+
+    // Honest notification on storage failure (never blindly claims remembered if saved === false)
+    expect(appSource).toContain("could not remember on this device");
+
+    // Startup Unlocking... splash prevents ₹0 flash
+    expect(appSource).toContain("vault-unlock-splash");
+    expect(appSource).toContain("Unlocking…");
+
+    // Per-IPO cache cleared inside lockVaultAndWipeMemory
+    const lockBlock = appSource.slice(
+      appSource.indexOf("const lockVaultAndWipeMemory"),
+      appSource.indexOf("const lockVaultAndWipeMemory") + 400
+    );
+    expect(lockBlock).toContain("setAllotmentCacheByIpo({})");
+
+    // No raw MAINBOARD_ACTIVE enum in IPO header
+    expect(appSource).toContain("formatIpoHeaderMeta(activeIpo)");
+    expect(appSource).not.toContain("{activeIpo.board.toUpperCase()} · {profile.id}");
+  });
+
+  it("#145 Save race guard, manual-pick hasApplication + dedupe, summary reconciliation, rupee value, and PAN-free Copy Summary", () => {
+    // 1. Save race guard
+    expect(canApplyAllotmentPreview({ running: true, selectedCount: 5 })).toBe(false);
+    expect(canApplyAllotmentPreview({ running: false, selectedCount: 0 })).toBe(false);
+    expect(canApplyAllotmentPreview({ running: false, selectedCount: 3 })).toBe(true);
+
+    // 2. Manual-pick guard + dedupe
+    const unloggedRow = {
+      rowKey: "inv:1",
+      investorId: "1",
+      investorFullName: "Aarav Mehta",
+      maskedPan: "AAAAA****A",
+      sharesApplied: 27,
+      isDraft: false,
+      hasApplication: false,
+      workerStatus: "allotted" as const,
+      allottedShares: 0,
+      group: "verification_required" as const,
+      needsManualPick: true,
+      candidateRecords: [
+        { allottedShares: 0, appliedShares: 27 },
+        { allottedShares: 0, appliedShares: 27 },
+        { allottedShares: 27, appliedShares: 27 },
+      ],
+      selectable: false,
+      selected: false,
+    };
+    expect(getManualPickShareOptions(unloggedRow)).toEqual([]);
+    const loggedRow = { ...unloggedRow, hasApplication: true, applicationId: "APP-1" };
+    expect(getManualPickShareOptions(loggedRow)).toEqual([0, 27]);
+
+    // 3. Rupee value formatting
+    expect(formatAllotmentRupees(27, 53900)).toBe("₹14,553");
+    expect(formatAllotmentRupees(0, 53900)).toBe("");
+
+    // 4. Summary reconciliation & PAN-free Copy Summary
+    const sampleRows = [
+      {
+        ...loggedRow,
+        rowKey: "app:1",
+        investorFullName: "Aarav Mehta",
+        maskedPan: "AAAAP****A",
+        allottedShares: 27,
+        group: "allotted" as const,
+        needsManualPick: false,
+      },
+      {
+        ...loggedRow,
+        rowKey: "app:2",
+        investorId: "2",
+        investorFullName: "Bhavna Shah",
+        maskedPan: "AAAAP****B",
+        allottedShares: 0,
+        group: "not_allotted" as const,
+        needsManualPick: false,
+      },
+      {
+        ...loggedRow,
+        rowKey: "app:3",
+        investorId: "3",
+        investorFullName: "Chirag Patel",
+        maskedPan: "AAAAP****C",
+        allottedShares: 0,
+        group: "verification_required" as const,
+        needsManualPick: true,
+      },
+      {
+        ...loggedRow,
+        rowKey: "app:4",
+        investorId: "4",
+        investorFullName: "Divya Nair",
+        maskedPan: "AAAAP****D",
+        allottedShares: 0,
+        group: "error" as const,
+        needsManualPick: false,
+      },
+      {
+        ...unloggedRow,
+        rowKey: "inv:5",
+        investorId: "5",
+        investorFullName: "Eshan Verma",
+        maskedPan: "AAAAP****E",
+        allottedShares: 0,
+        group: "did_not_apply" as const,
+        needsManualPick: false,
+      },
+    ];
+    const summaryCounts = summarizeAllotmentRows(sampleRows);
+    expect(summaryCounts).toEqual({
+      allotted: 1,
+      notAllotted: 1,
+      verification: 1,
+      error: 1,
+      didNotApply: 1,
+      total: 5,
+    });
+
+    const whatsappText = formatPanFreeAllotmentSummary({
+      ipoName: "Apex Precision Ltd",
+      rows: sampleRows,
+      pricePerSharePaisa: 53900,
+      checkedAt: "2026-12-27T18:00:00+05:30",
+    });
+    expect(whatsappText).toContain("Apex Precision Ltd");
+    expect(whatsappText).toContain("Aarav Mehta — 27 sh (₹14,553)");
+    expect(whatsappText).toContain("Allotted: 1");
+    expect(whatsappText).toContain("Verify: 1");
+    expect(whatsappText).toContain("Failed: 1");
+    expect(whatsappText).toContain("Not Applied: 1");
+    // ZERO PAN strings or masked PAN strings
+    expect(whatsappText).not.toMatch(/[A-Z]{5}\d{4}[A-Z]/);
+    expect(whatsappText).not.toContain("AAAAP");
+    expect(whatsappText).not.toContain("****");
   });
 });

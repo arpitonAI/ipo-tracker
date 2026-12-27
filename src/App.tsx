@@ -36,14 +36,17 @@ import {
   type V1Database,
 } from "./engine/migrate";
 import { computePanHash, isValidPan, maskPan, normalizePan } from "./engine/hash";
-import { AllotmentCheckerSheet } from "./components/AllotmentCheckerSheet";
+import { AllotmentCheckerSheet, type CachedIpoAllotmentResult } from "./components/AllotmentCheckerSheet";
+import { summarizeAllotmentRows } from "./services/allotmentRunner";
 import { applyAllotmentPreviewToEngine } from "./services/allotmentRunner";
 import {
   clearRememberedPassphrase,
   hasRememberedPassphraseRecord,
+  isIdleAutoLockEnabled,
   isRememberOnDeviceEnabled,
   loadRememberedPassphrase,
   saveRememberedPassphrase,
+  setIdleAutoLockEnabled,
   setRememberOnDeviceEnabled,
   shouldRunIdleAutoLock,
 } from "./services/rememberedPassphrase";
@@ -111,8 +114,10 @@ import {
   AllotmentStatus,
   ApplicationCategory,
   InvestorEntityType,
+  IpoRecord,
   LAKH_2,
   LAKH_5,
+  Paisa,
   ReconciliationStatus,
   formatINR,
   parseRupeeInputToPaisa,
@@ -186,6 +191,43 @@ function formatIpoStatusLabel(status: string): string {
 
 export interface AppProps {
   clock?: () => string;
+}
+
+const MONTHS_SHORT_APP = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatCompactRupees(paisa: Paisa): string {
+  const rupees = paisa / 100;
+  const whole = Math.abs(rupees - Math.round(rupees)) < 1e-6;
+  return (
+    "₹" +
+    rupees.toLocaleString("en-IN", {
+      minimumFractionDigits: whole ? 0 : 2,
+      maximumFractionDigits: whole ? 0 : 2,
+    })
+  );
+}
+
+function formatIpoHeaderMeta(ipo: IpoRecord): string {
+  const boardLabel = ipo.board === "sme" ? "SME" : "Mainboard";
+  const high = formatCompactRupees(ipo.upperBandPaisa);
+  const priceLabel =
+    ipo.lowerBandPaisa > 0 && ipo.lowerBandPaisa !== ipo.upperBandPaisa
+      ? `${formatCompactRupees(ipo.lowerBandPaisa)}–${high}`
+      : high;
+  return `${boardLabel} · ${priceLabel} · Lot ${ipo.lotSize}`;
+}
+
+function formatShortUnlockDatetime(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(iso.trim());
+  if (!m) return `Unlock ${iso}`;
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const hour24 = Number(m[4]);
+  const minute = m[5];
+  if (monthIdx < 0 || monthIdx > 11 || !day) return `Unlock ${iso}`;
+  const ampm = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `Unlock ${day} ${MONTHS_SHORT_APP[monthIdx]}, ${hour12}:${minute} ${ampm}`;
 }
 
 export default function App({ clock }: AppProps = {}) {
@@ -316,17 +358,45 @@ export default function App({ clock }: AppProps = {}) {
   const [activeIpoId, setActiveIpoId] = useState<string | null>(null);
   const [ipoSubTab, setIpoSubTab] = useState<IpoSubTab>("applications");
 
-  // Auto-lock after 5 minutes of inactivity
+  // Explicit 5-minute idle auto-lock preference (defaults OFF when Remember on this device is ON)
   const [locked, setLocked] = useState(false);
-  const [autoLockEnabled, setAutoLockEnabled] = useState(true);
+  const [autoLockEnabled, setAutoLockEnabled] = useState<boolean>(() => isIdleAutoLockEnabled());
+  const updateAutoLockEnabled = (next: boolean) => {
+    setAutoLockEnabled(next);
+    setIdleAutoLockEnabled(next);
+  };
   const [rememberDevice, setRememberDevice] = useState<boolean>(() => isRememberOnDeviceEnabled());
   const rememberDeviceRef = useRef<boolean>(rememberDevice);
+  const [hasRememberedKey, setHasRememberedKey] = useState<boolean>(() => hasRememberedPassphraseRecord());
+  const [startupUnlocking, setStartupUnlocking] = useState<boolean>(() => Boolean(loadLocalEncryptedCache()));
+  // Per-IPO in-memory allotment results cache (cleared on lock, forget, sign-out, backup/cloud restore)
+  const [allotmentCacheByIpo, setAllotmentCacheByIpo] = useState<Record<string, CachedIpoAllotmentResult>>({});
+
+  const persistRememberedPassphraseIfEnabled = async (passphrase: string): Promise<boolean> => {
+    if (!rememberDeviceRef.current) {
+      await clearRememberedPassphrase();
+      setHasRememberedKey(false);
+      return false;
+    }
+    if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
+      return false;
+    }
+    const saved = await saveRememberedPassphrase(passphrase);
+    setHasRememberedKey(saved);
+    return saved;
+  };
+
   const updateRememberDevice = (next: boolean) => {
     rememberDeviceRef.current = next;
     setRememberDevice(next);
     setRememberOnDeviceEnabled(next);
+    if (!next) {
+      void clearRememberedPassphrase();
+      setHasRememberedKey(false);
+    } else if (syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
+      void persistRememberedPassphraseIfEnabled(syncPassphraseRef.current);
+    }
   };
-  const [hasRememberedKey, setHasRememberedKey] = useState<boolean>(() => hasRememberedPassphraseRecord());
 
   // Account, Live Multi-Device Sync & Encrypted Backup/Restore Drawer (top-right)
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
@@ -702,6 +772,13 @@ export default function App({ clock }: AppProps = {}) {
         syncPassphraseRef.current = passPlan.nextSyncPassphrase;
       }
       setRestorePassphrase("");
+      setAllotmentCacheByIpo({});
+      const activePassForRemember = passPlan.shouldUpdate
+        ? passPlan.nextSyncPassphrase
+        : syncPassphraseRef.current;
+      if (activePassForRemember.length >= MIN_PASSPHRASE_LENGTH) {
+        await persistRememberedPassphraseIfEnabled(activePassForRemember);
+      }
       // Gemini cleanup: a valid backup restore replaces local state, so drop any stale offline queue item.
       clearOfflineOutbox();
       void commitLocalMutation();
@@ -938,6 +1015,7 @@ export default function App({ clock }: AppProps = {}) {
               syncPassphraseRef.current = remembered;
               setHasRememberedKey(true);
             }
+            setStartupUnlocking(false);
             setLocalRestoreTick((t) => t + 1);
             refresh();
           })
@@ -945,6 +1023,7 @@ export default function App({ clock }: AppProps = {}) {
             if (cancelled) return;
             // Stays "pending": the saved vault is unresolved until the user restores it.
             setLocalRestoreNeeded(true);
+            setStartupUnlocking(false);
             setLocalRestoreError("Saved data on this device could not be decrypted automatically. Enter your vault passphrase to restore it.");
           });
       } else {
@@ -963,6 +1042,7 @@ export default function App({ clock }: AppProps = {}) {
                 setHasRememberedKey(true);
                 setLocalRestoreNeeded(false);
                 localRestoreStateRef.current = "done";
+                setStartupUnlocking(false);
                 setLocalRestoreTick((t) => t + 1);
                 refresh();
                 return;
@@ -971,14 +1051,21 @@ export default function App({ clock }: AppProps = {}) {
                 if (!cancelled) setHasRememberedKey(false);
               }
             }
-            if (!cancelled) setLocalRestoreNeeded(true);
+            if (!cancelled) {
+              setLocalRestoreNeeded(true);
+              setStartupUnlocking(false);
+            }
           })
           .catch(() => {
-            if (!cancelled) setLocalRestoreNeeded(true);
+            if (!cancelled) {
+              setLocalRestoreNeeded(true);
+              setStartupUnlocking(false);
+            }
           });
       }
     } else {
       localRestoreStateRef.current = "done";
+      setStartupUnlocking(false);
       void loadRememberedPassphrase().then((remembered) => {
         if (!cancelled && remembered && remembered.length >= MIN_PASSPHRASE_LENGTH) {
           setSyncPassphrase(remembered);
@@ -1040,13 +1127,7 @@ export default function App({ clock }: AppProps = {}) {
           setSyncPassphrase(localRestorePassphrase);
           syncPassphraseRef.current = localRestorePassphrase;
         }
-        if (rememberDevice) {
-          const saved = await saveRememberedPassphrase(localRestorePassphrase);
-          setHasRememberedKey(saved);
-        } else {
-          await clearRememberedPassphrase();
-          setHasRememberedKey(false);
-        }
+        await persistRememberedPassphraseIfEnabled(localRestorePassphrase);
       }
       setLocalRestorePassphrase("");
       setLocalRestoreTick((t) => t + 1);
@@ -1074,6 +1155,7 @@ export default function App({ clock }: AppProps = {}) {
    * engages the blocking .vault-gate so unlocking cryptographically re-decrypts from disk.
    */
   const lockVaultAndWipeMemory = (reason: "autolock" | "signout", clearRemembered = false) => {
+    setAllotmentCacheByIpo({});
     if (clearRemembered || reason === "signout") {
       void clearRememberedPassphrase();
       setHasRememberedKey(false);
@@ -1203,6 +1285,7 @@ export default function App({ clock }: AppProps = {}) {
           );
           return;
         }
+        await persistRememberedPassphraseIfEnabled(syncPassphrase);
         setSyncStatus("pending_offline");
         setSyncMessage(
           `Offline: encrypted rev ${vaultDoc.revision} queued and will sync automatically when back online.` +
@@ -1224,6 +1307,7 @@ export default function App({ clock }: AppProps = {}) {
         })
       );
       if (forceOverride) clearOfflineOutbox();
+      await persistRememberedPassphraseIfEnabled(syncPassphrase);
       setHasUserData(true);
       setSyncStatus("synced");
       setSyncMessage(
@@ -1272,12 +1356,14 @@ export default function App({ clock }: AppProps = {}) {
       clearOfflineOutbox();
       localRestoreStateRef.current = "done";
       setLocalRestoreNeeded(false);
+      setAllotmentCacheByIpo({});
       await persistCleanCache(
         cloudVaultDoc.revision,
         cloudVaultDoc.encryptedPayload,
         cloudVaultDoc.checksumSha256,
         cloudVaultDoc.updatedAt
       );
+      await persistRememberedPassphraseIfEnabled(syncPassphrase);
       setSyncStatus("synced");
       setSyncMessage(`Pulled & decrypted cloud vault (rev ${cloudVaultDoc.revision}).`);
       refresh();
@@ -1405,6 +1491,20 @@ export default function App({ clock }: AppProps = {}) {
     };
   }, [autoLockEnabled, locked, rememberDevice, hasRememberedKey]);
 
+  if (startupUnlocking && !localRestoreNeeded) {
+    return (
+      <div className="vault-unlock-splash" role="status" aria-live="polite" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+        <div className="card" style={{ maxWidth: 340, width: "100%", textAlign: "center", padding: 28 }}>
+          <Lock size={28} color="#0F766E" style={{ marginBottom: 10 }} />
+          <div style={{ fontSize: 16, fontWeight: 700, color: "#0F172A" }}>Unlocking…</div>
+          <div style={{ fontSize: 12, color: "#64748B", marginTop: 4 }}>
+            Decrypting your saved vault on this device
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (locked) {
     return (
       <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
@@ -1462,11 +1562,7 @@ export default function App({ clock }: AppProps = {}) {
               <input
                 type="checkbox"
                 checked={rememberDevice}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setRememberDevice(next);
-                  setRememberOnDeviceEnabled(next);
-                }}
+                onChange={(e) => updateRememberDevice(e.target.checked)}
                 style={{ width: 16, height: 16, accentColor: "#0D9488" }}
               />
               Remember on this device
@@ -1656,7 +1752,7 @@ export default function App({ clock }: AppProps = {}) {
                 {activeIpo.name}
               </div>
               <div className="top-bar-sub" style={{ fontSize: 11, color: "#64748B" }}>
-                {activeIpo.board.toUpperCase()} · {profile.id} · Upper {formatINR(activeIpo.upperBandPaisa)} · Lot {activeIpo.lotSize}
+                {formatIpoHeaderMeta(activeIpo)}
               </div>
             </div>
           </div>
@@ -1682,29 +1778,39 @@ export default function App({ clock }: AppProps = {}) {
 
         <div className="content">
           {(() => {
-            const ipoAppsForCard = allApps.filter((a) => a.ipoId === activeIpo.id);
-            let allottedN = 0;
-            let notAllottedN = 0;
-            let verifyN = 0;
-            const appliedInvIds = new Set<string>();
-            for (const a of ipoAppsForCard) {
-              appliedInvIds.add(a.investorId);
-              if (a.allotmentStatus === "allotted" || a.allotmentStatus === "partial") allottedN++;
-              else if (a.allotmentStatus === "not_allotted") notAllottedN++;
-              else if (a.allotmentStatus === "verification_required") verifyN++;
-            }
+            const cachedCheck = allotmentCacheByIpo[activeIpo.id];
             const savedPanCount = engine.getSavedPanCount();
-            const totalKnown = allottedN + notAllottedN + verifyN;
             let subtitle = "Check allotment status for your PANs";
-            if (totalKnown > 0) {
-              const parts: string[] = [`${allottedN} allotted`, `${notAllottedN} not allotted`];
-              const poolCount = savedPanCount > 0 ? savedPanCount : engine.investors.size;
-              const notAppliedN = Math.max(0, poolCount - appliedInvIds.size);
-              if (notAppliedN > 0) parts.push(`${notAppliedN} not applied`);
-              if (verifyN > 0) parts.push(`${verifyN} to verify`);
+            if (cachedCheck && cachedCheck.previewRows.length > 0) {
+              const c = summarizeAllotmentRows(cachedCheck.previewRows);
+              const parts: string[] = [`${c.allotted} allotted`, `${c.notAllotted} not allotted`];
+              if (c.verification > 0) parts.push(`${c.verification} verify`);
+              if (c.error > 0) parts.push(`${c.error} failed`);
+              if (c.didNotApply > 0) parts.push(`${c.didNotApply} not applied`);
               subtitle = parts.join(", ");
-            } else if (savedPanCount > 0) {
-              subtitle = `Check all ${savedPanCount} saved PANs in one tap`;
+            } else {
+              const ipoAppsForCard = allApps.filter((a) => a.ipoId === activeIpo.id);
+              let allottedN = 0;
+              let notAllottedN = 0;
+              let verifyN = 0;
+              const appliedInvIds = new Set<string>();
+              for (const a of ipoAppsForCard) {
+                appliedInvIds.add(a.investorId);
+                if (a.allotmentStatus === "allotted" || a.allotmentStatus === "partial") allottedN++;
+                else if (a.allotmentStatus === "not_allotted") notAllottedN++;
+                else if (a.allotmentStatus === "verification_required") verifyN++;
+              }
+              const totalKnown = allottedN + notAllottedN + verifyN;
+              if (totalKnown > 0) {
+                const parts: string[] = [`${allottedN} allotted`, `${notAllottedN} not allotted`];
+                const poolCount = savedPanCount > 0 ? savedPanCount : engine.investors.size;
+                const notAppliedN = Math.max(0, poolCount - appliedInvIds.size);
+                if (verifyN > 0) parts.push(`${verifyN} verify`);
+                if (notAppliedN > 0) parts.push(`${notAppliedN} not applied`);
+                subtitle = parts.join(", ");
+              } else if (savedPanCount > 0) {
+                subtitle = `Check all ${savedPanCount} saved PANs in one tap`;
+              }
             }
             return (
               <button
@@ -1742,7 +1848,7 @@ export default function App({ clock }: AppProps = {}) {
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               <span className="badge badge-slate">
-                Unlock: {activeIpo.asbaUnlockDatetime.slice(0, 16).replace("T", " ")} IST
+                {formatShortUnlockDatetime(activeIpo.asbaUnlockDatetime)}
               </span>
               <span className={`badge ${activeIpo.timelineStatus === "verified" ? "badge-green" : "badge-amber"}`}>
                 Timeline {activeIpo.timelineStatus}
@@ -3179,33 +3285,23 @@ export default function App({ clock }: AppProps = {}) {
               <input
                 type="checkbox"
                 checked={rememberDevice}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setRememberDevice(next);
-                  setRememberOnDeviceEnabled(next);
-                  if (!next) {
-                    void clearRememberedPassphrase();
-                    setHasRememberedKey(false);
-                  } else if (syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
-                    void saveRememberedPassphrase(syncPassphraseRef.current).then((ok) => setHasRememberedKey(ok));
-                  }
-                }}
+                onChange={(e) => updateRememberDevice(e.target.checked)}
                 style={{ width: 18, height: 18, accentColor: "#0D9488" }}
               />
             </div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
               <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>5-Minute Auto-Lock</div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>5-Minute Idle Auto-Lock</div>
                 <div style={{ fontSize: 11, color: "#64748B" }}>
-                  {rememberDevice && hasRememberedKey
-                    ? "Paused while Remember on this device is active"
-                    : "Locks screen after 5m inactivity"}
+                  {autoLockEnabled
+                    ? "Locks vault after 5m of inactivity"
+                    : "Off (manual lock always available below)"}
                 </div>
               </div>
               <input
                 type="checkbox"
                 checked={autoLockEnabled}
-                onChange={(e) => setAutoLockEnabled(e.target.checked)}
+                onChange={(e) => updateAutoLockEnabled(e.target.checked)}
                 style={{ width: 18, height: 18, accentColor: "#0D9488" }}
               />
             </div>
@@ -3305,6 +3401,7 @@ export default function App({ clock }: AppProps = {}) {
           setSyncPassphrase(investorPassphraseInput);
           syncPassphraseRef.current = investorPassphraseInput;
           setInvestorPassphraseInput("");
+          await persistRememberedPassphraseIfEnabled(investorPassphraseInput);
         } else {
           setInvestorFormError(
             `Enter a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) below to save this PAN encrypted in your vault.`
@@ -3690,14 +3787,14 @@ export default function App({ clock }: AppProps = {}) {
     commitLocalMutation();
     await persistChainRef.current;
     const shouldRemember = rememberDeviceRef.current;
-    if (shouldRemember) {
-      const saved = await saveRememberedPassphrase(passphrase);
-      setHasRememberedKey(saved);
-    } else {
-      await clearRememberedPassphrase();
-      setHasRememberedKey(false);
-    }
-    notify(shouldRemember ? "Lock password saved & remembered on this device" : "Lock password saved");
+    const remembered = await persistRememberedPassphraseIfEnabled(passphrase);
+    notify(
+      remembered
+        ? "Lock password saved & remembered on this device"
+        : shouldRemember
+          ? "Lock password saved (could not remember on this device — storage unavailable)"
+          : "Lock password saved"
+    );
   };
 
   const handleSaveSinglePan = async (investorId: string, pan: string) => {
@@ -4406,6 +4503,13 @@ export default function App({ clock }: AppProps = {}) {
           minPassphraseLength={MIN_PASSPHRASE_LENGTH}
           defaultRememberOnDevice={rememberDevice}
           onChangeRememberOnDevice={updateRememberDevice}
+          cachedResult={allotmentCacheByIpo[checkerIpoId] ?? null}
+          onCacheResult={(res) =>
+            setAllotmentCacheByIpo((prev) => ({
+              ...prev,
+              [res.ipoId]: res,
+            }))
+          }
           getIdToken={async () => {
             const token = await getFirebaseIdToken();
             if (!token) throw new Error("Sign in with Google first.");

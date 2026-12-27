@@ -683,7 +683,7 @@ body {
 }
 .narada-summary-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
   gap: 8px;
 }
 .narada-stat-pill {
@@ -726,6 +726,24 @@ body {
   background: #EFF6FF;
   color: #1D4ED8;
   border-color: #BFDBFE;
+}
+.narada-stat-pill.stat-verify {
+  background: #FEF3C7;
+  color: #B45309;
+  border-color: #FDE68A;
+}
+.narada-stat-pill.stat-error {
+  background: #FEE2E2;
+  color: #B91C1C;
+  border-color: #FECACA;
+}
+.narada-remaining-btn {
+  width: 100%;
+  justify-content: center;
+  background: #F0FDFA;
+  border: 1px solid #99F6E4;
+  color: #0F766E;
+  font-weight: 600;
 }
 .narada-scope-row {
   display: flex;
@@ -818,6 +836,10 @@ body {
 .narada-status-pill.pill-verify {
   background: #FEF3C7;
   color: #B45309;
+}
+.narada-status-pill.pill-error {
+  background: #FEE2E2;
+  color: #B91C1C;
 }
 .narada-status-pill.pill-muted {
   background: #F8FAFC;
