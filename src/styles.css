@@ -434,3 +434,8 @@ body {
   gap: 14px;
   margin-top: 24px;
 }
+
+/* Phase 6 mobile tweak: keep dates such as 2026-12-15 on one line */
+.nowrap {
+  white-space: nowrap;
+}

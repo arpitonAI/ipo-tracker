@@ -648,6 +648,8 @@ export default function App({ clock }: AppProps = {}) {
         localRestoreStateRef.current = "done";
         setLocalRestoreTick((t) => t + 1);
       }
+      // Gemini cleanup: a valid backup restore replaces local state, so drop any stale offline queue item.
+      clearOfflineOutbox();
       commitLocalMutation();
       setBackupStatus(
         `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
@@ -1314,7 +1316,7 @@ export default function App({ clock }: AppProps = {}) {
               type="password"
               className="search-input"
               autoComplete="off"
-              placeholder="Passphrase used when the backup was exported"
+              placeholder="Backup export passphrase"
               value={restorePassphrase}
               onChange={(e) => setRestorePassphrase(e.target.value)}
             />
@@ -2067,7 +2069,7 @@ export default function App({ clock }: AppProps = {}) {
                   <div>
                     <div className="investor-name">{ipo.name}</div>
                     <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                      {ipo.board.toUpperCase()} · Upper {formatINR(ipo.upperBandPaisa)} · Lot {ipo.lotSize} · Unlock {ipo.asbaUnlockDatetime.slice(0, 10)}
+                      {ipo.board.toUpperCase()} · Upper {formatINR(ipo.upperBandPaisa)} · Lot {ipo.lotSize} · Unlock <span className="nowrap">{ipo.asbaUnlockDatetime.slice(0, 10)}</span>
                     </div>
                   </div>
                 </div>
@@ -2136,7 +2138,8 @@ export default function App({ clock }: AppProps = {}) {
                   <div>
                     <div className="investor-name">{inv.fullName}</div>
                     <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                      {inv.entityType.toUpperCase()} · {revealIds ? inv.maskedPan : "PAN masked"} · {inv.banks[0]?.bankName} ({revealIds ? inv.banks[0]?.maskedAccount : "••••"})
+                      {inv.entityType.toUpperCase()} · {revealIds ? inv.maskedPan : "PAN masked"} · {inv.banks[0]?.bankName}{" "}
+                      <span style={{ whiteSpace: "nowrap" }}>({revealIds ? inv.banks[0]?.maskedAccount : "••••"})</span>
                     </div>
                     <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
                       {inv.demats.map((d) => `${d.broker} ${revealIds ? d.maskedDemat : "DP-••••"}`).join(" · ")}
@@ -2875,7 +2878,7 @@ export default function App({ clock }: AppProps = {}) {
                 type="password"
                 className="search-input"
                 autoComplete="off"
-                placeholder="Passphrase used when the backup was exported"
+                placeholder="Backup export passphrase"
                 value={restorePassphrase}
                 onChange={(e) => setRestorePassphrase(e.target.value)}
               />
