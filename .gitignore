@@ -6,3 +6,9 @@ ipo-tracker-backup-*.json
 *.png.tmp
 /tmp/
 *.tmp
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.local
+__pycache__/
