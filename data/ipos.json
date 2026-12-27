@@ -1,7 +1,64 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-27T18:24:42+00:00",
+ "generated": "2026-12-27T22:49:37+00:00",
  "ipos": [
+  {
+   "id": "OSWALCABLE",
+   "symbol": "OSWALCABLE",
+   "series": "EQ",
+   "name": "Oswal Cables Limited",
+   "type": "Mainboard",
+   "open": "2026-12-28",
+   "close": "2026-12-30",
+   "priceLow": 100.0,
+   "priceHigh": 106.0,
+   "issueSizeShares": 29685953.0,
+   "status": "open",
+   "lot": 141,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
+   "id": "SFIL",
+   "symbol": "SFIL",
+   "series": "EQ",
+   "name": "Shriram Food Industry Limited",
+   "type": "Mainboard",
+   "open": "2026-12-28",
+   "close": "2026-12-30",
+   "priceLow": 52.0,
+   "priceHigh": 57.0,
+   "issueSizeShares": 26400000.0,
+   "status": "open",
+   "lot": 260,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "MUFG Intime India Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
+  {
+   "id": "TRANSLINE",
+   "symbol": "TRANSLINE",
+   "series": "EQ",
+   "name": "Transline Technologies Limited",
+   "type": "Mainboard",
+   "open": "2026-12-28",
+   "close": "2026-12-30",
+   "priceLow": 252.0,
+   "priceHigh": 265.0,
+   "issueSizeShares": 11334050.0,
+   "status": "open",
+   "lot": 56,
+   "retailMax": "Rs. 2,00,000",
+   "registrar": "Bigshare Services Private Limited",
+   "subscription": {
+    "total": 0.0
+   }
+  },
   {
    "id": "CONCEPTIA",
    "symbol": "CONCEPTIA",
@@ -15,7 +72,7 @@
    "issueSizeShares": 1865600.0,
    "lot": 1600,
    "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "upcoming"
+   "status": "open"
   },
   {
    "id": "ADD",
