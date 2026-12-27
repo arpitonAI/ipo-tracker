@@ -233,11 +233,15 @@ export function validateBackupSnapshot(raw: unknown): ValidatedBackupSnapshot {
     for (const q of ["shareholder", "employee", "policyholder"]) {
       const quota = (ipo.quotas as Obj)[q];
       if (!isObj(quota)) fail(`${w}: quota "${q}" must be an object.`);
-      bool(quota, "enabled", `${w} quota ${q}`);
+      const enabled = bool(quota, "enabled", `${w} quota ${q}`);
       nonNegInt(quota, "maxAmountPaisa", `${w} quota ${q}`);
-      nonNegInt(quota, "discountPerSharePaisa", `${w} quota ${q}`);
+      const qDiscount = nonNegInt(quota, "discountPerSharePaisa", `${w} quota ${q}`);
       bool(quota, "combinableWithMain", `${w} quota ${q}`);
+      if (enabled && qDiscount >= upper) {
+        fail(`${w} quota ${q}: discountPerSharePaisa (${qDiscount}) must be strictly less than upperBandPaisa (${upper}).`);
+      }
     }
+    optString(ipo, "liveId", w);
     if (ipo.finalIssuePricePaisa !== null) {
       const maxDisc = getMaxEnabledQuotaDiscountPaisa(ipo as unknown as IpoRecord);
       if ((ipo.finalIssuePricePaisa as number) <= maxDisc) {
@@ -299,6 +303,9 @@ export function validateBackupSnapshot(raw: unknown): ValidatedBackupSnapshot {
     // Gemini Pass 3 note: discount must be strictly below the bid price (net price must stay positive).
     if (discount >= bid || net !== bid - discount) {
       fail(`${sw}: discountPerSharePaisa (${discount}) must be strictly less than bidPricePerSharePaisa (${bid}).`);
+    }
+    if (ipo.finalIssuePricePaisa !== null && (ipo.finalIssuePricePaisa as number) <= discount) {
+      fail(`${sw}: IPO finalIssuePricePaisa (${ipo.finalIssuePricePaisa}) must be strictly greater than application discountPerSharePaisa (${discount}).`);
     }
     const applied = nonNegInt(snap, "appliedAmountPaisa", sw);
     const expectedAmount = sharesApplied * net;

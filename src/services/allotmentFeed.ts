@@ -1,9 +1,11 @@
 // Preserves full compatibility with:
 // 1. Existing RSA-OAEP-2048 + AES-256-GCM encrypted data/results.enc.json (private key in IndexedDB "ipoTrackerKeys")
 // 2. Existing stateless Cloudflare Worker (https://ipo-allotment-checker.arpitonai.workers.dev) authenticated with Firebase ID token.
+// Enforces AbortController timeouts, PAN redaction in error logs, and strict runtime schema validation.
 // Never logs or persists plaintext PANs.
 
 export const ALLOTMENT_WORKER_URL = "https://ipo-allotment-checker.arpitonai.workers.dev";
+export const DEFAULT_WORKER_TIMEOUT_MS = 25_000;
 export type SupportedRegistrar = "mufg" | "kfintech" | "bigshare";
 
 export interface EncryptedAllotmentResultsFile {
@@ -38,13 +40,37 @@ export interface WorkerCheckItem {
   message?: string;
 }
 
-const RSA_PARAMS = { name: "RSA-OAEP", hash: "SHA-256" } as const;
+export interface WorkerIpoItem {
+  code?: string;
+  name: string;
+}
 
-function fromBase64(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+export interface WorkerCallOptions {
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+}
+
+const RSA_PARAMS = { name: "RSA-OAEP", hash: "SHA-256" } as const;
+const ALLOWED_DECRYPTED_STATUSES = new Set(["Allotted", "Not allotted", "Awaiting"]);
+const ALLOWED_WORKER_STATUSES = new Set(["allotted", "not_allotted", "not_found", "error"]);
+const PAN_PATTERN = /[A-Z]{5}[0-9]{4}[A-Z]/gi;
+
+export function redactPanFromText(text: string): string {
+  return String(text || "").replace(PAN_PATTERN, "[REDACTED-PAN]");
+}
+
+function fromBase64(b64: string, label: string): Uint8Array {
+  if (typeof b64 !== "string" || b64.trim() === "") {
+    throw new Error(`Invalid encrypted allotment results: ${label} must be a non-empty base64 string.`);
+  }
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    throw new Error(`Invalid encrypted allotment results: ${label} is not valid base64.`);
+  }
 }
 
 export function detectWorkerRegistrar(registrarName: string): SupportedRegistrar | "" {
@@ -82,13 +108,96 @@ export async function loadDeviceResultsPrivateKey(): Promise<CryptoKey | null> {
   }
 }
 
+export function validateDecryptedAllotmentEntries(raw: unknown): DecryptedAllotmentEntry[] {
+  let list: unknown;
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw && typeof raw === "object" && !Array.isArray(raw) && Array.isArray((raw as { results?: unknown }).results)) {
+    list = (raw as { results: unknown[] }).results;
+  } else {
+    throw new Error("Decrypted allotment results must be an array or an object with a results array.");
+  }
+
+  const validated: DecryptedAllotmentEntry[] = [];
+  const seenKeyStatus = new Map<string, { status: string; shares: number }>();
+
+  for (let i = 0; i < (list as unknown[]).length; i++) {
+    const item = (list as unknown[])[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`Decrypted allotment entry #${i} must be an object.`);
+    }
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.account !== "string" || obj.account.trim() === "") {
+      throw new Error(`Decrypted allotment entry #${i} has missing or invalid account identifier.`);
+    }
+    if (typeof obj.ipo !== "string" || obj.ipo.trim() === "") {
+      throw new Error(`Decrypted allotment entry #${i} has missing or invalid IPO identifier.`);
+    }
+    if (typeof obj.status !== "string" || !ALLOWED_DECRYPTED_STATUSES.has(obj.status)) {
+      throw new Error(`Decrypted allotment entry #${i} has invalid status "${String(obj.status)}".`);
+    }
+    let shares: number | undefined;
+    if (obj.shares !== undefined && obj.shares !== null) {
+      if (typeof obj.shares !== "number" || !Number.isSafeInteger(obj.shares) || obj.shares < 0) {
+        throw new Error(`Decrypted allotment entry #${i} has invalid shares count.`);
+      }
+      shares = obj.shares;
+    }
+    if (obj.status === "Not allotted" && shares !== undefined && shares > 0) {
+      throw new Error(`Decrypted allotment entry #${i} has status "Not allotted" with positive shares (${shares}).`);
+    }
+
+    const dedupKey = `${obj.account.trim()}::${obj.ipo.trim()}`;
+    const prev = seenKeyStatus.get(dedupKey);
+    const normShares = shares ?? 0;
+    if (prev) {
+      if (prev.status !== obj.status || prev.shares !== normShares) {
+        throw new Error(
+          `Decrypted allotment results contain contradictory duplicate entries for account "${obj.account.trim()}" and IPO "${obj.ipo.trim()}".`
+        );
+      }
+      // Exact duplicate: skip cleanly
+      continue;
+    }
+    seenKeyStatus.set(dedupKey, { status: obj.status, shares: normShares });
+
+    validated.push({
+      account: obj.account.trim(),
+      ipo: obj.ipo.trim(),
+      symbol: typeof obj.symbol === "string" ? obj.symbol.trim() : undefined,
+      status: obj.status as DecryptedAllotmentEntry["status"],
+      shares,
+      checkedAt: typeof obj.checkedAt === "string" ? obj.checkedAt : undefined,
+    });
+  }
+
+  return validated;
+}
+
 export async function decryptPublishedResults(
   enc: EncryptedAllotmentResultsFile,
   privateKey: CryptoKey
 ): Promise<{ updated?: string; results: DecryptedAllotmentEntry[] }> {
-  const wrappedBytes = fromBase64(enc.wrappedKey);
-  const ivBytes = fromBase64(enc.iv);
-  const ctBytes = fromBase64(enc.ciphertext);
+  if (!enc || typeof enc !== "object" || Array.isArray(enc)) {
+    throw new Error("Encrypted allotment results envelope must be an object.");
+  }
+  if (typeof enc.v !== "number" || !Number.isSafeInteger(enc.v) || enc.v < 1) {
+    throw new Error(`Invalid encrypted allotment results version: ${String(enc.v)}.`);
+  }
+
+  const wrappedBytes = fromBase64(enc.wrappedKey, "wrappedKey");
+  const ivBytes = fromBase64(enc.iv, "iv");
+  const ctBytes = fromBase64(enc.ciphertext, "ciphertext");
+
+  if (ivBytes.length !== 12) {
+    throw new Error(`Invalid AES-GCM IV length: expected 12 bytes, got ${ivBytes.length}.`);
+  }
+  if (wrappedBytes.length === 0) {
+    throw new Error("Invalid encrypted allotment results: wrappedKey is empty.");
+  }
+  if (ctBytes.length < 16) {
+    throw new Error("Invalid encrypted allotment results: ciphertext is shorter than AES-GCM tag.");
+  }
 
   const rawAesKey = await crypto.subtle.decrypt(
     RSA_PARAMS,
@@ -104,11 +213,9 @@ export async function decryptPublishedResults(
     aesKey,
     ctBytes.buffer.slice(ctBytes.byteOffset, ctBytes.byteOffset + ctBytes.byteLength) as ArrayBuffer
   );
-  const parsed = JSON.parse(new TextDecoder().decode(plaintext)) as
-    | DecryptedAllotmentEntry[]
-    | { results?: DecryptedAllotmentEntry[] };
-  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed.results) ? parsed.results : [];
-  return { updated: enc.updated, results: list };
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(plaintext));
+  const results = validateDecryptedAllotmentEntries(parsed);
+  return { updated: enc.updated, results };
 }
 
 export async function fetchEncryptedResultsFile(
@@ -122,26 +229,95 @@ export async function fetchEncryptedResultsFile(
   return (await resp.json()) as EncryptedAllotmentResultsFile;
 }
 
+export function validateWorkerResponse(path: "/ipos" | "/check", data: unknown): unknown {
+  if (!data || typeof data !== "object") {
+    throw new Error(`Worker ${path} returned invalid non-object payload.`);
+  }
+  if (path === "/ipos") {
+    const list = Array.isArray(data) ? data : (data as { ipos?: unknown }).ipos;
+    if (!Array.isArray(list)) {
+      throw new Error("Worker /ipos response must be an array or contain an ipos array.");
+    }
+    const items: WorkerIpoItem[] = list.map((entry, idx) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error(`Worker /ipos entry #${idx} must be an object.`);
+      }
+      const obj = entry as Record<string, unknown>;
+      if (typeof obj.name !== "string" || obj.name.trim() === "") {
+        throw new Error(`Worker /ipos entry #${idx} has missing or invalid name.`);
+      }
+      return {
+        code: typeof obj.code === "string" ? obj.code : undefined,
+        name: obj.name.trim(),
+      };
+    });
+    return { ipos: items };
+  }
+
+  // path === "/check"
+  const rawResults = (data as { results?: unknown }).results;
+  if (!Array.isArray(rawResults)) {
+    throw new Error("Worker /check response must contain a results array.");
+  }
+  const validatedResults: WorkerCheckItem[] = rawResults.map((entry, idx) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`Worker /check result #${idx} must be an object.`);
+    }
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.status !== "string" || !ALLOWED_WORKER_STATUSES.has(obj.status)) {
+      throw new Error(`Worker /check result #${idx} has invalid status "${String(obj.status)}".`);
+    }
+    const shares = obj.allottedShares === undefined ? 0 : obj.allottedShares;
+    if (typeof shares !== "number" || !Number.isSafeInteger(shares) || shares < 0) {
+      throw new Error(`Worker /check result #${idx} has invalid allottedShares.`);
+    }
+    return {
+      panMasked: typeof obj.panMasked === "string" ? redactPanFromText(obj.panMasked) : undefined,
+      status: obj.status as WorkerCheckItem["status"],
+      allottedShares: shares,
+      message: typeof obj.message === "string" ? redactPanFromText(obj.message) : undefined,
+    };
+  });
+  return { results: validatedResults };
+}
+
 export async function callAllotmentWorker(
   path: "/ipos" | "/check",
   payload: Record<string, unknown>,
-  firebaseIdToken: string
+  firebaseIdToken: string,
+  options?: WorkerCallOptions
 ): Promise<unknown> {
   if (!firebaseIdToken) {
     throw new Error("Sign in with Google before calling the private allotment checker Worker.");
   }
-  const resp = await fetch(ALLOTMENT_WORKER_URL + path, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${firebaseIdToken}`,
-    },
-    body: JSON.stringify(payload),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok) {
-    const msg = (data as { error?: string })?.error || `Worker HTTP ${resp.status}`;
-    throw new Error(msg);
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
+  const fetchFn = options?.fetchFn ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const resp = await fetchFn(ALLOTMENT_WORKER_URL + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${firebaseIdToken}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const rawMsg = (data as { error?: string })?.error || `Worker HTTP ${resp.status}`;
+      throw new Error(redactPanFromText(rawMsg));
+    }
+    return validateWorkerResponse(path, data);
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(`Allotment Worker request timed out after ${timeoutMs}ms.`);
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(redactPanFromText(msg));
+  } finally {
+    clearTimeout(timer);
   }
-  return data;
 }

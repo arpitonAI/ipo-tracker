@@ -61,6 +61,14 @@ export class CapitalLedgerEngine {
 
   public addIpo(ipo: IpoRecord): void {
     validateIsoWithTimezone(ipo.asbaUnlockDatetime, `IPO ${ipo.id} asbaUnlockDatetime`);
+    for (const qKey of ["shareholder", "employee", "policyholder"] as const) {
+      const q = ipo.quotas[qKey];
+      if (q.enabled && q.discountPerSharePaisa >= ipo.upperBandPaisa) {
+        throw new Error(
+          `IPO ${ipo.id} quota ${qKey} discountPerSharePaisa (${q.discountPerSharePaisa}) must be strictly less than upperBandPaisa (${ipo.upperBandPaisa}).`
+        );
+      }
+    }
     const cloned = structuredClone(ipo);
     cloned.timelineVersion = cloned.timelineVersion ?? 1;
     this.ipos.set(cloned.id, cloned);
@@ -437,6 +445,14 @@ export class CapitalLedgerEngine {
       throw new Error(
         `Final issue price (${formatINR(finalPricePaisa)}) must be strictly greater than the maximum enabled quota discount (${formatINR(maxEnabledDiscount)}).`
       );
+    }
+    // Also guard against existing applications whose quota may have been disabled after bidding.
+    for (const app of this.applications.values()) {
+      if (app.ipoId === ipoId && finalPricePaisa <= app.snapshot.discountPerSharePaisa) {
+        throw new Error(
+          `Final issue price (${formatINR(finalPricePaisa)}) must be strictly greater than application ${app.id} discount (${formatINR(app.snapshot.discountPerSharePaisa)}).`
+        );
+      }
     }
     // Never mutates immutable application snapshots
     ipo.finalIssuePricePaisa = finalPricePaisa;

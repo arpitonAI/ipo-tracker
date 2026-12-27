@@ -34,6 +34,7 @@ service cloud.firestore {
       && data.encryptedPayload.size() <= 900000
       && data.checksumSha256 is string
       && data.checksumSha256.size() == 64
+      && data.checksumSha256.matches('^[0-9a-f]{64}$')
       && data.summary is map
       && data.summary.keys().hasOnly(['ipoCount', 'investorCount', 'applicationCount', 'eventCount'])
       && data.summary.ipoCount is int && data.summary.ipoCount >= 0
@@ -49,15 +50,18 @@ service cloud.firestore {
       && !('applications' in data);
     }
 
-    // Phase 5 End-to-End Encrypted Multi-Device Vault (users/{uid}/vault/{docId})
-    match /users/{userId}/vault/{docId} {
+    // Phase 5 End-to-End Encrypted Multi-Device Vault:
+    // Strictly scoped to the single v2_state document, with monotonic CAS revision enforcement
+    // and vault deletion explicitly disabled (resets occur only via monotonic revision increment).
+    match /users/{userId}/vault/v2_state {
       allow read: if isOwner(userId);
       allow create: if isOwner(userId)
-        && isValidVaultEnvelope(request.resource.data);
+        && isValidVaultEnvelope(request.resource.data)
+        && request.resource.data.revision == 1;
       allow update: if isOwner(userId)
         && isValidVaultEnvelope(request.resource.data)
-        && request.resource.data.revision >= resource.data.revision;
-      allow delete: if isOwner(userId);
+        && request.resource.data.revision == resource.data.revision + 1;
+      allow delete: if false;
     }
 
     // Legacy v1 subcollections: owner-only read preserved for non-destructive v1 -> v2 migration.

@@ -205,6 +205,7 @@ export type IpoWorkflowStatus =
 
 export interface IpoRecord {
   id: string;
+  liveId?: string;
   name: string;
   board: BoardType;
   status: IpoWorkflowStatus;

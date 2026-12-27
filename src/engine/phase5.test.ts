@@ -4,19 +4,29 @@ import { getPostRestoreUiReset } from "../App";
 import { CapitalLedgerEngine } from "./ledger";
 import { createSeededEngine, PROTOTYPE_NOW_ISO } from "./seed";
 import { validateBackupSnapshot } from "./backup-validator";
-import { migrateV1ToV2, type V1Database } from "./migrate";
+import { migrateV1ToV2, computeMigratedPanHash, sha256HexSync, type V1Database } from "./migrate";
 import { rs } from "./types";
 import {
   buildCloudVaultDocument,
   decryptCloudVaultDocument,
+  compareAndSwapCloudVault,
+  SyncConflictError,
+  type TransactionalVaultStore,
   evaluateSyncAction,
   flushOfflineOutbox,
   loadOfflineOutbox,
   saveOfflineOutbox,
   type CloudVaultDocument,
 } from "../services/firebaseSync";
-import { mapLiveIpoToV2Record, mergeLiveFeedIntoEngine, type RawLiveIpoFeed } from "../services/ipoFeed";
-import { callAllotmentWorker, detectWorkerRegistrar } from "../services/allotmentFeed";
+import { mapLiveIpoToV2Record, mergeLiveFeedIntoEngine, isValidIsoDate, type RawLiveIpoFeed } from "../services/ipoFeed";
+import {
+  callAllotmentWorker,
+  detectWorkerRegistrar,
+  decryptPublishedResults,
+  redactPanFromText,
+  validateDecryptedAllotmentEntries,
+  validateWorkerResponse,
+} from "../services/allotmentFeed";
 
 function makeMemoryStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
   const map = new Map<string, string>();
@@ -261,7 +271,7 @@ describe("Phase 5 Multi-Device Encrypted Sync, Conflict Guard & Offline Outbox",
       nowIso: PROTOTYPE_NOW_ISO,
     });
 
-    saveOfflineOutbox({ uid: "uid-fictional-1", vaultDoc, queuedAt: PROTOTYPE_NOW_ISO }, storage);
+    saveOfflineOutbox({ uid: "uid-fictional-1", vaultDoc, expectedBaseRevision: 6, queuedAt: PROTOTYPE_NOW_ISO }, storage);
     expect(loadOfflineOutbox(storage)?.vaultDoc.revision).toBe(7);
 
     const uploaded: CloudVaultDocument[] = [];
@@ -437,5 +447,335 @@ describe("Phase 5 Non-Destructive v1 -> v2 Migration", () => {
     expect(() => migrateV1ToV2(null)).toThrow(/JSON object/i);
     expect(() => migrateV1ToV2([])).toThrow(/JSON object/i);
     expect(() => migrateV1ToV2({ accounts: [] })).toThrow(/must all be arrays/i);
+  });
+});
+
+describe("Phase 5 Pass 2 Hardening (transactional sync, honest migration, feeds, validator)", () => {
+  const mkDoc = async (revision: number): Promise<CloudVaultDocument> =>
+    buildCloudVaultDocument({
+      snapshot: createSeededEngine().exportState(),
+      passphrase: "pass2-vault-passphrase",
+      revision,
+      deviceId: "dev-pass2",
+      nowIso: PROTOTYPE_NOW_ISO,
+    });
+
+  const mkStore = (initial: CloudVaultDocument | null) => {
+    let current = initial;
+    const store: TransactionalVaultStore = {
+      runTransaction: async (fn) =>
+        fn({
+          get: async () => current,
+          set: (_u, d) => {
+            current = d;
+          },
+        }),
+    };
+    return { store, get: () => current };
+  };
+
+  it("#98 firebaseSync transactional CAS rejects stale base revisions and never overwrites the cloud", async () => {
+    const cloud = await mkDoc(5);
+    const { store, get } = mkStore(cloud);
+    // Correct base -> commits rev 6
+    await compareAndSwapCloudVault(store, "uid-x", await mkDoc(6), 5);
+    expect(get()!.revision).toBe(6);
+    // Stale writer that still believes base is 5 -> conflict, cloud untouched
+    await expect(compareAndSwapCloudVault(store, "uid-x", await mkDoc(6), 5)).rejects.toBeInstanceOf(SyncConflictError);
+    expect(get()!.revision).toBe(6);
+    // Revision must be exactly expectedBaseRevision + 1
+    await expect(compareAndSwapCloudVault(store, "uid-x", await mkDoc(9), 6)).rejects.toThrow(/Strict CAS violation/);
+    expect(get()!.revision).toBe(6);
+  });
+
+  it("#99 firebaseSync fresh-device (baseRevision 0) with local data and existing cloud is a CONFLICT; outbox keeps item on conflict", async () => {
+    expect(
+      evaluateSyncAction(
+        { hasLocalData: true, baseRevision: 0, dirty: false, deviceId: "new-phone", updatedAt: "" },
+        { exists: true, revision: 3, deviceId: "macbook", updatedAt: PROTOTYPE_NOW_ISO }
+      )
+    ).toBe("CONFLICT");
+    // Fresh device pushing rev 1 against an existing cloud rev 3 fails CAS
+    const { store, get } = mkStore(await mkDoc(3));
+    await expect(compareAndSwapCloudVault(store, "uid-x", await mkDoc(1), 0)).rejects.toBeInstanceOf(SyncConflictError);
+    expect(get()!.revision).toBe(3);
+
+    const storage = makeMemoryStorage();
+    const queued = await mkDoc(2);
+    saveOfflineOutbox({ uid: "uid-x", vaultDoc: queued, expectedBaseRevision: 1, queuedAt: PROTOTYPE_NOW_ISO }, storage);
+    await expect(
+      flushOfflineOutbox(
+        "uid-x",
+        async (_u, d, base) => {
+          await compareAndSwapCloudVault(store, "uid-x", d, base);
+        },
+        storage
+      )
+    ).rejects.toBeInstanceOf(SyncConflictError);
+    expect(loadOfflineOutbox(storage)?.expectedBaseRevision).toBe(1);
+    expect(get()!.revision).toBe(3);
+  });
+
+  const v1Fixture = (): V1Database => ({
+    accounts: [
+      { id: "a1", name: "Ananya Verma", pan: "1122", broker: "Groww", demat: "1208870098761122", bank: "ICICI" },
+      { id: "a2", name: "Zoya Sharma HUF", pan: "9988", broker: "Zerodha", demat: "1208160012349988", bank: "HDFC" },
+    ],
+    ipos: [
+      {
+        id: "i1",
+        name: "Fictional Solar Ltd",
+        type: "Mainboard",
+        open: "2026-12-01",
+        close: "2026-12-03",
+        allotd: "2026-12-04",
+        listd: "2026-12-08",
+        lo: "480",
+        hi: "500",
+        lot: "30",
+        registrar: "KFin Technologies",
+      },
+    ],
+    apps: [],
+  });
+
+  it("#100 migrate: no synthetic bank refs; mandate Pending/Accepted -> PLAN_CONFIRMED with Rs 0 blocked", () => {
+    const v1 = v1Fixture();
+    v1.apps = [
+      { id: "p1", ipo: "i1", acct: "a1", cat: "Retail", lots: 1, date: "2026-12-01", mandate: "Pending", allot: "Awaiting" },
+      { id: "p2", ipo: "i1", acct: "a2", cat: "Retail", lots: 1, date: "2026-12-01", mandate: "Accepted", allot: "Awaiting" },
+    ];
+    const res = migrateV1ToV2(v1, PROTOTYPE_NOW_ISO);
+    expect(res.summary.applicationsMigrated).toBe(2);
+    expect(res.snapshot.capitalEvents.some((e) => e.type === "BLOCK_CONFIRMED" || e.type === "RELEASE_CONFIRMED")).toBe(false);
+    expect(JSON.stringify(res.snapshot)).not.toContain("V1-MIG-");
+    for (const ev of res.snapshot.capitalEvents) expect(ev.evidenceReference ?? "").not.toMatch(/V1-MIG/);
+    const eng = new CapitalLedgerEngine();
+    eng.restoreState(res.snapshot);
+    for (const app of eng.applications.values()) {
+      const pos = eng.computePosition(app.id, PROTOTYPE_NOW_ISO);
+      expect(pos.confirmedBlockedPaisa).toBe(0);
+      expect(pos.plannedAmountPaisa).toBeGreaterThan(0);
+    }
+    expect(res.snapshot.capitalEvents.filter((e) => e.type === "PLAN_CONFIRMED")).toHaveLength(2);
+  });
+
+  it("#101 migrate: historical settled v1 allotments do not inflate live Pending Confirmation", () => {
+    const v1 = v1Fixture();
+    v1.apps = [
+      { id: "p1", ipo: "i1", acct: "a1", cat: "Retail", lots: 1, date: "2026-12-01", mandate: "Accepted", allot: "Allotted", shares: 30, refund: "no" },
+      { id: "p2", ipo: "i1", acct: "a2", cat: "Retail", lots: 1, date: "2026-12-01", mandate: "Accepted", allot: "Not allotted", shares: 0, refund: "yes" },
+    ];
+    const res = migrateV1ToV2(v1, PROTOTYPE_NOW_ISO);
+    expect(res.summary.applicationsMigrated).toBe(2);
+    expect(res.snapshot.capitalEvents.some((e) => e.type === "RELEASE_CONFIRMED" || e.type === "BLOCK_CONFIRMED")).toBe(false);
+    const eng = new CapitalLedgerEngine();
+    eng.restoreState(res.snapshot);
+    let pendingCount = 0;
+    let pendingAmount = 0;
+    for (const app of eng.applications.values()) {
+      const pos = eng.computePosition(app.id, PROTOTYPE_NOW_ISO);
+      if (pos.state === "PENDING_CONFIRMATION") pendingCount += 1;
+      pendingAmount += pos.pendingBankConfirmationPaisa;
+      expect(app.allotmentStatus === "allotted" || app.allotmentStatus === "not_allotted").toBe(true);
+    }
+    expect(pendingCount).toBe(0);
+    expect(pendingAmount).toBe(0);
+  });
+
+  it("#102 migrate: missing allotted shares are never guessed as 1 lot (left 0 / unconfirmed)", () => {
+    const v1 = v1Fixture();
+    v1.apps = [
+      { id: "p1", ipo: "i1", acct: "a1", cat: "Retail", lots: 2, date: "2026-12-01", mandate: "Accepted", allot: "Allotted" },
+    ];
+    const res = migrateV1ToV2(v1, PROTOTYPE_NOW_ISO);
+    const app = res.snapshot.applications[0]!;
+    expect(app.allottedShares).toBe(0);
+    expect(app.allotmentStatus).toBe("not_checked");
+    expect(res.warnings.some((w) => /unconfirmed/.test(w))).toBe(true);
+  });
+
+  it("#103 migrate: panHash is computed strictly from the normalized identifier alone (no accountId)", () => {
+    expect(sha256HexSync("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(sha256HexSync("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    const v1 = v1Fixture();
+    v1.accounts[1]!.pan = " 1122 ";
+    const res = migrateV1ToV2(v1, PROTOTYPE_NOW_ISO);
+    const expected = computeMigratedPanHash({ pan: "1122" });
+    for (const inv of res.snapshot.investors) {
+      expect(inv.panHash).toBe(expected);
+      expect(inv.panHash).not.toContain(inv.id);
+    }
+    expect(computeMigratedPanHash({ panFull: "abcde1234f" })).toBe("v1-pan-" + sha256HexSync("ABCDE1234F"));
+  });
+
+  it("#104 migrate: collision-free sanitized IDs and no synthetic last-4 on mask collisions", () => {
+    const v1 = v1Fixture();
+    v1.accounts = [
+      { id: "a 1", name: "Alpha One", pan: "1122" },
+      { id: "a#1", name: "Beta Two", pan: "1122" },
+      { id: "a1", name: "Gamma Three", pan: "3344" },
+    ];
+    v1.apps = [
+      { id: "p 1", ipo: "i1", acct: "a1", cat: "Retail", lots: 1, mandate: "Pending" },
+    ];
+    const res = migrateV1ToV2(v1, PROTOTYPE_NOW_ISO);
+    const ids = res.snapshot.investors.map((i) => i.id);
+    expect(new Set(ids).size).toBe(3);
+    expect(res.summary.investorsMigrated).toBe(3);
+    const masks = res.snapshot.investors.map((i) => i.maskedPan).sort();
+    // Same real last-4 stays as the real mask; no fabricated 2000+ suffixes
+    expect(masks).toEqual(["XXXXX1122X", "XXXXX1122X", "XXXXX3344X"]);
+    expect(res.summary.applicationsMigrated).toBe(1);
+  });
+
+  it("#105 migrate: raw v1 backup preserved untouched and duplicate-inference never drops applications", () => {
+    const v1 = v1Fixture();
+    v1.accounts.push({ id: "a3", name: "Ananya Copy", pan: "1122" });
+    v1.apps = [
+      { id: "p1", ipo: "i1", acct: "a1", cat: "Retail", lots: 1, mandate: "Accepted", allot: "Awaiting" },
+      { id: "p2", ipo: "i1", acct: "a3", cat: "Retail", lots: 1, mandate: "Accepted", allot: "Awaiting" },
+      { id: "p3", ipo: "i1", acct: "a2", cat: "Retail", lots: 1, mandate: "Accepted", allot: "Awaiting" },
+    ];
+    const before = JSON.stringify(v1);
+    const res = migrateV1ToV2(v1, PROTOTYPE_NOW_ISO);
+    expect(JSON.stringify(v1)).toBe(before);
+    expect(res.rawV1Preserved).toBe(before);
+    expect(res.summary.applicationsMigrated).toBe(3);
+    expect(res.snapshot.applications).toHaveLength(3);
+    expect(res.summary.skippedApplications).toBe(0);
+    for (const app of res.snapshot.applications) {
+      const inv = res.snapshot.investors.find((i) => i.id === app.investorId)!;
+      expect(app.snapshot.panHash).toBe(inv.panHash);
+    }
+  });
+
+  const feedEntry = (over: Partial<RawLiveIpoFeed["ipos"][number]> = {}) => ({
+    id: "CONCEPTIA",
+    name: "Conceptia Technologies Limited",
+    type: "SME",
+    open: "2026-12-28",
+    close: "2026-12-30",
+    priceLow: 77,
+    priceHigh: 81,
+    lot: 1600,
+    registrar: "MUFG Intime India",
+    status: "upcoming",
+    ...over,
+  });
+
+  it("#106 ipoFeed: IPOs with applications keep timeline/pricing; liveId dedup; invalid dates rejected", () => {
+    const engine = new CapitalLedgerEngine();
+    const feed: RawLiveIpoFeed = { source: "NSE", ipos: [feedEntry()] };
+    mergeLiveFeedIntoEngine(engine, feed, "2026-12-27");
+    const ipo = engine.ipos.get("IPO-LIVE-CONCEPTIA")!;
+    expect(ipo.liveId).toBe("CONCEPTIA");
+    // Simulate a migrated v1 IPO carrying the same liveId under a different v2 id
+    const migrated = structuredClone(ipo);
+    engine.ipos.delete(ipo.id);
+    migrated.id = "IPO-V1-i9";
+    engine.addIpo(migrated);
+    const dupFeed: RawLiveIpoFeed = { source: "NSE", ipos: [feedEntry(), feedEntry({ name: "Duplicate row" })] };
+    const r = mergeLiveFeedIntoEngine(engine, dupFeed, "2026-12-27");
+    expect(r.added).toBe(0);
+    expect(r.skippedDuplicates).toBe(1);
+    expect(engine.ipos.size).toBe(1);
+
+    // Active IPO with an application: timeline/pricing immutable, change surfaced instead
+    const seeded = createSeededEngine();
+    const target = [...seeded.applications.values()][0]!;
+    const active = seeded.ipos.get(target.ipoId)!;
+    active.timelineStatus = "estimated";
+    active.liveId = "ACTIVE1";
+    const beforeIpo = structuredClone(active);
+    const changed: RawLiveIpoFeed = {
+      ipos: [
+        feedEntry({
+          id: "ACTIVE1",
+          name: active.name,
+          type: active.board === "sme" ? "SME" : "Mainboard",
+          open: "2026-01-05",
+          close: "2026-01-07",
+          priceHigh: 999,
+          lot: 10,
+        }),
+      ],
+    };
+    const r2 = mergeLiveFeedIntoEngine(seeded, changed, "2026-12-27");
+    const after = seeded.ipos.get(active.id)!;
+    expect(after.openDate).toBe(beforeIpo.openDate);
+    expect(after.closeDate).toBe(beforeIpo.closeDate);
+    expect(after.upperBandPaisa).toBe(beforeIpo.upperBandPaisa);
+    expect(after.lotSize).toBe(beforeIpo.lotSize);
+    expect(r2.proposedTimelineChanges.some((c) => c.ipoId === active.id)).toBe(true);
+
+    // Date validation
+    expect(isValidIsoDate("2026-02-30")).toBe(false);
+    expect(isValidIsoDate("30-12-2026")).toBe(false);
+    expect(mapLiveIpoToV2Record(feedEntry({ close: "2026-13-01" }), "2026-12-27")).toBeNull();
+  });
+
+  it("#107 ipoFeed: withdrawn status is preserved across feed refreshes", () => {
+    const engine = new CapitalLedgerEngine();
+    mergeLiveFeedIntoEngine(engine, { ipos: [feedEntry()] }, "2026-12-27");
+    const ipo = engine.ipos.get("IPO-LIVE-CONCEPTIA")!;
+    ipo.status = "withdrawn";
+    mergeLiveFeedIntoEngine(engine, { ipos: [feedEntry({ status: "closed" })] }, "2026-12-31");
+    expect(engine.ipos.get("IPO-LIVE-CONCEPTIA")!.status).toBe("withdrawn");
+  });
+
+  it("#108 allotmentFeed: worker timeout aborts and reports a timeout error", async () => {
+    const hanging: typeof fetch = ((_url: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const e = new Error("aborted");
+          e.name = "AbortError";
+          reject(e);
+        });
+      })) as unknown as typeof fetch;
+    await expect(
+      callAllotmentWorker("/ipos", { registrar: "mufg" }, "fictional-token", { timeoutMs: 20, fetchFn: hanging })
+    ).rejects.toThrow(/timed out after 20ms/);
+  });
+
+  it("#109 allotmentFeed: identifier redaction in error strings and malformed schema/IV rejection", async () => {
+    const fictional = "ABCDE1234F";
+    expect(redactPanFromText("Lookup failed for " + fictional)).not.toContain(fictional);
+    const failing: typeof fetch = (async () =>
+      new Response(JSON.stringify({ error: "Bad PAN " + fictional }), { status: 400 })) as unknown as typeof fetch;
+    await expect(
+      callAllotmentWorker("/check", { registrar: "mufg" }, "fictional-token", { fetchFn: failing })
+    ).rejects.toThrow(/^(?!.*ABCDE1234F).*Bad PAN/s);
+
+    expect(() => validateDecryptedAllotmentEntries({ nope: true })).toThrow(/must be an array/);
+    expect(() => validateDecryptedAllotmentEntries([{ account: "x", ipo: "y", status: "Maybe" }])).toThrow(/invalid status/);
+    expect(() => validateWorkerResponse("/check", { results: [{ status: "weird", allottedShares: 0 }] })).toThrow(/invalid status/);
+
+    const dummyKey = {} as CryptoKey;
+    const b64 = (n: number) => btoa(String.fromCharCode(...new Array(n).fill(1)));
+    await expect(
+      decryptPublishedResults({ v: 1, iv: b64(8), wrappedKey: b64(256), ciphertext: b64(32) }, dummyKey)
+    ).rejects.toThrow(/IV length/);
+    await expect(
+      decryptPublishedResults({ v: 0, iv: b64(12), wrappedKey: b64(256), ciphertext: b64(32) }, dummyKey)
+    ).rejects.toThrow(/version/);
+    await expect(
+      decryptPublishedResults({ v: 1, iv: "!!!not-base64", wrappedKey: b64(256), ciphertext: b64(32) }, dummyKey)
+    ).rejects.toThrow(/base64/);
+  });
+
+  it("#110 backup-validator and addIpo reject enabled quota discount >= upper band", () => {
+    const engine = createSeededEngine();
+    const snap = engine.exportState();
+    const ipo = snap.ipos[0]!;
+    ipo.quotas.employee.enabled = true;
+    ipo.quotas.employee.discountPerSharePaisa = ipo.upperBandPaisa;
+    ipo.finalIssuePricePaisa = null;
+    expect(() => validateBackupSnapshot(snap)).toThrow(/strictly less than upperBandPaisa/);
+    const fresh = new CapitalLedgerEngine();
+    const bad = structuredClone(engine.exportState().ipos[0]!);
+    bad.quotas.employee.enabled = true;
+    bad.quotas.employee.discountPerSharePaisa = bad.upperBandPaisa + 100;
+    expect(() => fresh.addIpo(bad)).toThrow(/strictly less than upperBandPaisa/);
   });
 });

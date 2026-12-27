@@ -2,14 +2,15 @@
 // - Free Spark plan only (no Cloud Functions).
 // - All investor/application/ledger data is encrypted client-side with WebCrypto
 //   PBKDF2-SHA256 (210k iterations) + AES-256-GCM + canonical AAD (version: 2) before leaving the device.
-// - Offline encrypted cache + persistent pending-sync outbox + explicit conflict guard
-//   (never auto-overwrites cloud data with empty local state on a fresh device).
+// - Strict Compare-and-Swap (CAS) transactional writes (runTransaction) prevent silent multi-device overwrites.
+// - Offline encrypted cache + persistent pending-sync outbox + explicit conflict guard.
 
 import { initializeApp, getApps, type FirebaseApp } from "firebase/app";
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
   browserPopupRedirectResolver,
+  getAuth,
   getRedirectResult,
   indexedDBLocalPersistence,
   initializeAuth,
@@ -23,11 +24,12 @@ import {
 import {
   doc,
   getDoc,
+  getFirestore,
   initializeFirestore,
   onSnapshot,
   persistentLocalCache,
   persistentMultipleTabManager,
-  setDoc,
+  runTransaction,
   type Firestore,
   type Unsubscribe,
 } from "firebase/firestore";
@@ -40,6 +42,7 @@ export const VAULT_DOC_ID = "v2_state";
 export const LOCAL_CACHE_KEY = "ipoTracker.v2.vaultCache";
 export const LOCAL_OUTBOX_KEY = "ipoTracker.v2.outbox";
 export const DEVICE_ID_KEY = "ipoTracker.v2.deviceId";
+export const MAX_VAULT_ENCRYPTED_PAYLOAD_BYTES = 900_000;
 
 export type SyncStatus =
   | "signed_out"
@@ -85,14 +88,36 @@ export interface CloudSyncMeta {
 export type SyncDecision =
   | "NOOP_IN_SYNC"
   | "PULL_CLOUD_REQUIRED" // Fresh/empty local device & cloud exists -> MUST pull, NEVER overwrite cloud!
-  | "PULL_CLOUD_AUTO" // Cloud ahead & local has no unsynced changes
+  | "PULL_CLOUD_AUTO" // Cloud ahead & local has no unsynced changes and is linked to prior cloud revision
   | "PUSH_LOCAL" // Local has unsynced changes & cloud matches baseRevision (or cloud empty)
-  | "CONFLICT"; // Both local dirty AND cloud revision advanced beyond baseRevision
+  | "CONFLICT"; // Both diverged OR unlinked local data (baseRevision === 0) meets existing cloud vault
+
+export class SyncConflictError extends Error {
+  public readonly expectedBaseRevision: number;
+  public readonly actualCloudRevision: number;
+  public readonly cloudDoc: CloudVaultDocument | null;
+
+  constructor(
+    expectedBaseRevision: number,
+    actualCloudRevision: number,
+    cloudDoc: CloudVaultDocument | null
+  ) {
+    super(
+      `Cloud sync conflict: expected base revision ${expectedBaseRevision}, but cloud is at revision ${actualCloudRevision}. Resolve by choosing Keep Cloud, Keep Local, or Export Local Backup First.`
+    );
+    this.name = "SyncConflictError";
+    this.expectedBaseRevision = expectedBaseRevision;
+    this.actualCloudRevision = actualCloudRevision;
+    this.cloudDoc = cloudDoc;
+  }
+}
 
 /**
  * Pure, deterministic multi-device sync decision engine.
- * Guarantees a fresh/empty device NEVER overwrites newer cloud data, and diverged
- * revisions always surface an explicit user conflict guard.
+ * Guarantees:
+ * - A fresh/empty device NEVER overwrites newer cloud data.
+ * - Unlinked local data (hasLocalData && baseRevision === 0) NEVER gets silently wiped when cloud exists.
+ * - Diverged revisions always surface an explicit user conflict guard.
  */
 export function evaluateSyncAction(local: LocalSyncMeta, cloud: CloudSyncMeta): SyncDecision {
   if (!cloud.exists) {
@@ -100,6 +125,11 @@ export function evaluateSyncAction(local: LocalSyncMeta, cloud: CloudSyncMeta): 
   }
   if (!local.hasLocalData) {
     return "PULL_CLOUD_REQUIRED";
+  }
+  // Gemini P0-2: Unlinked local history (never synced with cloud, baseRevision === 0)
+  // must NEVER be silently overwritten by PULL_CLOUD_AUTO even when dirty === false.
+  if (local.baseRevision === 0) {
+    return "CONFLICT";
   }
   if (cloud.revision > local.baseRevision) {
     return local.dirty ? "CONFLICT" : "PULL_CLOUD_AUTO";
@@ -113,6 +143,7 @@ export function evaluateSyncAction(local: LocalSyncMeta, cloud: CloudSyncMeta): 
 export interface OfflineOutboxItem {
   uid: string;
   vaultDoc: CloudVaultDocument;
+  expectedBaseRevision: number;
   queuedAt: string;
 }
 
@@ -126,14 +157,27 @@ export interface LocalEncryptedCache {
   checksumSha256: string;
 }
 
+export interface TransactionalVaultStore {
+  runTransaction<T>(
+    fn: (tx: {
+      get(uid: string): Promise<CloudVaultDocument | null>;
+      set(uid: string, doc: CloudVaultDocument): void;
+    }) => Promise<T>
+  ): Promise<T>;
+}
+
 export function getOrCreateDeviceId(storage?: Pick<Storage, "getItem" | "setItem">): string {
   const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : undefined);
   if (store) {
-    const existing = store.getItem(DEVICE_ID_KEY);
-    if (existing && existing.length >= 4 && existing.length <= 128) return existing;
-    const generated = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    store.setItem(DEVICE_ID_KEY, generated);
-    return generated;
+    try {
+      const existing = store.getItem(DEVICE_ID_KEY);
+      if (existing && existing.length >= 4 && existing.length <= 128) return existing;
+      const generated = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      store.setItem(DEVICE_ID_KEY, generated);
+      return generated;
+    } catch {
+      return `dev-${Date.now().toString(36)}`;
+    }
   }
   return `dev-${Date.now().toString(36)}`;
 }
@@ -155,6 +199,15 @@ export function summarizeSnapshot(snapshot: EngineStateSnapshot): VaultSummaryCo
   };
 }
 
+export function assertVaultPayloadWithinLimit(encryptedPayload: string): void {
+  const byteLength = new TextEncoder().encode(encryptedPayload).length;
+  if (encryptedPayload.length > MAX_VAULT_ENCRYPTED_PAYLOAD_BYTES || byteLength > MAX_VAULT_ENCRYPTED_PAYLOAD_BYTES) {
+    throw new Error(
+      `Encrypted cloud vault payload (${byteLength} bytes) exceeds the 900 KB (${MAX_VAULT_ENCRYPTED_PAYLOAD_BYTES} bytes) Firestore envelope limit. Export a local encrypted backup file (.json) and archive older closed IPO records before syncing.`
+    );
+  }
+}
+
 export async function buildCloudVaultDocument(params: {
   snapshot: EngineStateSnapshot;
   passphrase: string;
@@ -162,9 +215,13 @@ export async function buildCloudVaultDocument(params: {
   deviceId: string;
   nowIso?: string;
 }): Promise<CloudVaultDocument> {
+  if (!Number.isSafeInteger(params.revision) || params.revision < 1) {
+    throw new Error(`Cloud vault revision must be a positive integer >= 1 (got ${String(params.revision)}).`);
+  }
   const updatedAt = params.nowIso ?? new Date().toISOString();
   const envelope = await encryptBackup(params.snapshot, params.passphrase, updatedAt);
   const encryptedPayload = JSON.stringify(envelope);
+  assertVaultPayloadWithinLimit(encryptedPayload);
   const checksumSha256 = await sha256Hex(encryptedPayload);
   return {
     schemaVersion: 2,
@@ -184,6 +241,9 @@ export async function decryptCloudVaultDocument(
   if (vaultDoc.schemaVersion !== 2) {
     throw new Error(`Unsupported cloud vault schema version: ${String(vaultDoc.schemaVersion)}`);
   }
+  if (!/^[0-9a-f]{64}$/.test(vaultDoc.checksumSha256)) {
+    throw new Error("Cloud vault integrity check failed (invalid SHA-256 hex checksum format).");
+  }
   const actualHash = await sha256Hex(vaultDoc.encryptedPayload);
   if (actualHash !== vaultDoc.checksumSha256) {
     throw new Error("Cloud vault integrity check failed (SHA-256 checksum mismatch).");
@@ -192,16 +252,22 @@ export async function decryptCloudVaultDocument(
 }
 
 // ---------------------------------------------------------------------------
-// Offline Outbox & Encrypted Local Cache helpers (storage-injectable for tests)
+// Offline Outbox & Encrypted Local Cache helpers (storage-injectable & quota-safe)
 // ---------------------------------------------------------------------------
 
 export function saveOfflineOutbox(
   item: OfflineOutboxItem,
   storage?: Pick<Storage, "setItem">
-): void {
+): boolean {
   const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : undefined);
-  if (!store) return;
-  store.setItem(LOCAL_OUTBOX_KEY, JSON.stringify(item));
+  if (!store) return false;
+  try {
+    store.setItem(LOCAL_OUTBOX_KEY, JSON.stringify(item));
+    return true;
+  } catch {
+    // Gracefully handle QuotaExceededError (e.g. iOS Safari Private Mode / full storage)
+    return false;
+  }
 }
 
 export function loadOfflineOutbox(
@@ -212,9 +278,18 @@ export function loadOfflineOutbox(
   try {
     const raw = store.getItem(LOCAL_OUTBOX_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as OfflineOutboxItem;
+    const parsed = JSON.parse(raw) as Partial<OfflineOutboxItem>;
     if (!parsed?.uid || !parsed?.vaultDoc?.encryptedPayload) return null;
-    return parsed;
+    const expectedBaseRevision =
+      typeof parsed.expectedBaseRevision === "number" && Number.isSafeInteger(parsed.expectedBaseRevision) && parsed.expectedBaseRevision >= 0
+        ? parsed.expectedBaseRevision
+        : Math.max(0, (parsed.vaultDoc.revision ?? 1) - 1);
+    return {
+      uid: parsed.uid,
+      vaultDoc: parsed.vaultDoc,
+      expectedBaseRevision,
+      queuedAt: typeof parsed.queuedAt === "string" ? parsed.queuedAt : new Date().toISOString(),
+    };
   } catch {
     return null;
   }
@@ -223,16 +298,26 @@ export function loadOfflineOutbox(
 export function clearOfflineOutbox(storage?: Pick<Storage, "removeItem">): void {
   const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : undefined);
   if (!store) return;
-  store.removeItem(LOCAL_OUTBOX_KEY);
+  try {
+    store.removeItem(LOCAL_OUTBOX_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
 }
 
 export function saveLocalEncryptedCache(
   cache: LocalEncryptedCache,
   storage?: Pick<Storage, "setItem">
-): void {
+): boolean {
   const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : undefined);
-  if (!store) return;
-  store.setItem(LOCAL_CACHE_KEY, JSON.stringify(cache));
+  if (!store) return false;
+  try {
+    store.setItem(LOCAL_CACHE_KEY, JSON.stringify(cache));
+    return true;
+  } catch {
+    // Gracefully handle QuotaExceededError
+    return false;
+  }
 }
 
 export function loadLocalEncryptedCache(
@@ -252,6 +337,36 @@ export function loadLocalEncryptedCache(
 }
 
 // ---------------------------------------------------------------------------
+// Strict Transactional Compare-and-Swap (CAS) Vault Writer
+// ---------------------------------------------------------------------------
+
+export async function compareAndSwapCloudVault(
+  store: TransactionalVaultStore,
+  uid: string,
+  vaultDoc: CloudVaultDocument,
+  expectedBaseRevision: number = vaultDoc.revision - 1
+): Promise<void> {
+  if (!Number.isSafeInteger(expectedBaseRevision) || expectedBaseRevision < 0) {
+    throw new Error(`Invalid expectedBaseRevision: ${String(expectedBaseRevision)}`);
+  }
+  if (vaultDoc.revision !== expectedBaseRevision + 1) {
+    throw new Error(
+      `Strict CAS violation: vaultDoc.revision (${vaultDoc.revision}) must equal expectedBaseRevision + 1 (${expectedBaseRevision + 1}).`
+    );
+  }
+  assertVaultPayloadWithinLimit(vaultDoc.encryptedPayload);
+
+  await store.runTransaction(async (tx) => {
+    const existing = await tx.get(uid);
+    const actualRev = existing ? existing.revision : 0;
+    if (actualRev !== expectedBaseRevision) {
+      throw new SyncConflictError(expectedBaseRevision, actualRev, existing);
+    }
+    tx.set(uid, vaultDoc);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Lazy Firebase Singleton (safe in browser & non-DOM Vitest environments)
 // ---------------------------------------------------------------------------
 
@@ -264,15 +379,23 @@ export function getFirebaseClients(): { app: FirebaseApp; auth: Auth; db: Firest
     appInstance = getApps().length ? getApps()[0]! : initializeApp(FIREBASE_CONFIG);
   }
   if (!authInstance) {
-    authInstance = initializeAuth(appInstance, {
-      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
-      popupRedirectResolver: browserPopupRedirectResolver,
-    });
+    try {
+      authInstance = initializeAuth(appInstance, {
+        persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+        popupRedirectResolver: browserPopupRedirectResolver,
+      });
+    } catch {
+      authInstance = getAuth(appInstance);
+    }
   }
   if (!dbInstance) {
-    dbInstance = initializeFirestore(appInstance, {
-      localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-    });
+    try {
+      dbInstance = initializeFirestore(appInstance, {
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      });
+    } catch {
+      dbInstance = getFirestore(appInstance);
+    }
   }
   return { app: appInstance, auth: authInstance, db: dbInstance };
 }
@@ -312,12 +435,15 @@ export async function signInWithGoogle(): Promise<User | null> {
 }
 
 export async function completeRedirectSignIn(): Promise<User | null> {
+  const { auth } = getFirebaseClients();
   try {
-    const { auth } = getFirebaseClients();
     const res = await getRedirectResult(auth);
     return res?.user ?? null;
-  } catch {
-    return null;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Google redirect sign-in failed (${msg}). Check authorized domains or Safari tracking settings and retry.`
+    );
   }
 }
 
@@ -346,10 +472,33 @@ export async function fetchCloudVault(uid: string): Promise<CloudVaultDocument |
   return snap.data() as CloudVaultDocument;
 }
 
-export async function pushCloudVault(uid: string, vaultDoc: CloudVaultDocument): Promise<void> {
+/**
+ * Atomic compare-and-swap vault write using Firestore runTransaction().
+ * Reads existing users/{uid}/vault/v2_state, verifies revision === expectedBaseRevision,
+ * and writes revision = expectedBaseRevision + 1. Throws SyncConflictError on divergence.
+ */
+export async function pushCloudVault(
+  uid: string,
+  vaultDoc: CloudVaultDocument,
+  expectedBaseRevision: number = vaultDoc.revision - 1
+): Promise<void> {
   const { db } = getFirebaseClients();
-  const ref = doc(db, "users", uid, VAULT_COLLECTION, VAULT_DOC_ID);
-  await setDoc(ref, vaultDoc);
+  const firestoreStore: TransactionalVaultStore = {
+    runTransaction: (fn) =>
+      runTransaction(db, async (tx) => {
+        const ref = doc(db, "users", uid, VAULT_COLLECTION, VAULT_DOC_ID);
+        return fn({
+          get: async () => {
+            const snap = await tx.get(ref);
+            return snap.exists() ? (snap.data() as CloudVaultDocument) : null;
+          },
+          set: (_u, d) => {
+            tx.set(ref, d);
+          },
+        });
+      }),
+  };
+  await compareAndSwapCloudVault(firestoreStore, uid, vaultDoc, expectedBaseRevision);
 }
 
 export function subscribeCloudVault(
@@ -369,17 +518,17 @@ export function subscribeCloudVault(
 }
 
 /**
- * Flushes any queued offline vault write once the device is back online.
- * Accepts an injectable uploader for unit testing.
+ * Flushes any queued offline vault write once the device is back online using strict CAS.
+ * Preserves the outbox item intact if SyncConflictError or any upload error occurs.
  */
 export async function flushOfflineOutbox(
   uid: string,
-  uploader: (uid: string, doc: CloudVaultDocument) => Promise<void> = pushCloudVault,
+  uploader: (uid: string, doc: CloudVaultDocument, expectedBaseRevision: number) => Promise<void> = pushCloudVault,
   storage?: Pick<Storage, "getItem" | "removeItem">
 ): Promise<{ flushed: boolean; revision?: number }> {
   const pending = loadOfflineOutbox(storage);
   if (!pending || pending.uid !== uid) return { flushed: false };
-  await uploader(uid, pending.vaultDoc);
+  await uploader(uid, pending.vaultDoc, pending.expectedBaseRevision);
   clearOfflineOutbox(storage);
   return { flushed: true, revision: pending.vaultDoc.revision };
 }

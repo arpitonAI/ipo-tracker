@@ -32,6 +32,7 @@ import {
 import {
   buildCloudVaultDocument,
   completeRedirectSignIn,
+  SyncConflictError,
   decryptCloudVaultDocument,
   evaluateSyncAction,
   flushOfflineOutbox,
@@ -446,7 +447,10 @@ export default function App({ clock }: AppProps = {}) {
 
   // Live Firebase Auth & multi-device encrypted Firestore vault sync
   useEffect(() => {
-    void completeRedirectSignIn();
+    completeRedirectSignIn().catch((err: unknown) => {
+      setSyncStatus("error");
+      setSyncMessage(err instanceof Error ? err.message : "Google redirect sign-in failed. Please try again.");
+    });
     let unsubAuth: (() => void) | undefined;
     try {
       unsubAuth = subscribeAuth((u) => {
@@ -493,7 +497,9 @@ export default function App({ clock }: AppProps = {}) {
           if (decision === "CONFLICT") {
             setSyncStatus("conflict");
             setSyncMessage(
-              `Sync conflict: Cloud is at rev ${docData?.revision ?? 0} while this device has unsynced edits from rev ${localBaseRevision}. Choose Keep Cloud, Keep Local, or Export Backup First.`
+              localBaseRevision === 0
+                ? `Sync conflict: this device has local data that was never linked to the cloud vault (cloud is at rev ${docData?.revision ?? 0}). Nothing was overwritten. Choose Keep Cloud, Keep Local, or Export Backup First.`
+                : `Sync conflict: Cloud is at rev ${docData?.revision ?? 0} while this device has unsynced edits from rev ${localBaseRevision}. Choose Keep Cloud, Keep Local, or Export Backup First.`
             );
           } else if (decision === "PULL_CLOUD_REQUIRED" || decision === "PULL_CLOUD_AUTO") {
             if (syncPassphrase.length >= MIN_PASSPHRASE_LENGTH && docData) {
@@ -547,6 +553,13 @@ export default function App({ clock }: AppProps = {}) {
           }
         })
         .catch((err) => {
+          if (err instanceof SyncConflictError) {
+            setSyncStatus("conflict");
+            setSyncMessage(
+              `Sync conflict: queued offline changes were based on rev ${err.expectedBaseRevision}, but the cloud is at rev ${err.actualCloudRevision}. The queued changes are kept on this device. Choose Keep Cloud, Keep Local, or Export Backup First.`
+            );
+            return;
+          }
           setSyncStatus("pending_offline");
           setSyncMessage(err instanceof Error ? err.message : "Still offline; changes remain queued.");
         });
@@ -608,7 +621,27 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     const nextRev = Math.max(localBaseRevision, cloudVaultDoc?.revision ?? 0) + 1;
-    if (!forceOverride && cloudVaultDoc && cloudVaultDoc.revision > localBaseRevision && localDirty) {
+    const expectedBaseRevision = nextRev - 1;
+    const preDecision = evaluateSyncAction(
+      {
+        hasLocalData: hasUserData || engine.applications.size > 0 || engine.investors.size > 0,
+        baseRevision: localBaseRevision,
+        dirty: localDirty,
+        deviceId,
+        updatedAt: nowIso(),
+      },
+      {
+        exists: Boolean(cloudVaultDoc),
+        revision: cloudVaultDoc?.revision ?? 0,
+        deviceId: cloudVaultDoc?.deviceId ?? "",
+        updatedAt: cloudVaultDoc?.updatedAt ?? "",
+      }
+    );
+    if (
+      !forceOverride &&
+      (preDecision === "CONFLICT" ||
+        (cloudVaultDoc && cloudVaultDoc.revision > localBaseRevision && localDirty))
+    ) {
       setSyncStatus("conflict");
       setSyncMessage("Conflict detected — resolve by choosing Keep Cloud or Keep Local.");
       return;
@@ -622,7 +655,7 @@ export default function App({ clock }: AppProps = {}) {
         deviceId,
         nowIso: nowIso(),
       });
-      saveLocalEncryptedCache({
+      const cacheSaved = saveLocalEncryptedCache({
         revision: vaultDoc.revision,
         baseRevision: vaultDoc.revision,
         dirty: false,
@@ -632,18 +665,38 @@ export default function App({ clock }: AppProps = {}) {
         checksumSha256: vaultDoc.checksumSha256,
       });
       if (typeof navigator !== "undefined" && !navigator.onLine) {
-        saveOfflineOutbox({ uid: authUser.uid, vaultDoc, queuedAt: nowIso() });
+        const queued = saveOfflineOutbox({ uid: authUser.uid, vaultDoc, expectedBaseRevision, queuedAt: nowIso() });
+        if (!queued) {
+          setSyncStatus("error");
+          setSyncMessage(
+            "Offline and browser storage is full or unavailable, so this change could not be queued for sync. Export a local encrypted backup (.json) now so nothing is lost."
+          );
+          return;
+        }
         setSyncStatus("pending_offline");
-        setSyncMessage(`Offline: encrypted rev ${vaultDoc.revision} queued and will sync automatically when back online.`);
+        setSyncMessage(
+          `Offline: encrypted rev ${vaultDoc.revision} queued and will sync automatically when back online.` +
+            (cacheSaved ? "" : " Note: the local encrypted cache could not be saved (storage full or unavailable).")
+        );
         return;
       }
-      await pushCloudVault(authUser.uid, vaultDoc);
+      await pushCloudVault(authUser.uid, vaultDoc, expectedBaseRevision);
       setLocalBaseRevision(vaultDoc.revision);
       setLocalDirty(false);
       setHasUserData(true);
       setSyncStatus("synced");
-      setSyncMessage(`Encrypted & synced to cloud (rev ${vaultDoc.revision}).`);
+      setSyncMessage(
+        `Encrypted & synced to cloud (rev ${vaultDoc.revision}).` +
+          (cacheSaved ? "" : " Note: the local encrypted cache could not be saved (browser storage full or unavailable); export a backup file.")
+      );
     } catch (err) {
+      if (err instanceof SyncConflictError) {
+        setSyncStatus("conflict");
+        setSyncMessage(
+          `Sync conflict: this device expected cloud rev ${err.expectedBaseRevision}, but the cloud is at rev ${err.actualCloudRevision}. Nothing was overwritten. Choose Keep Cloud, Keep Local, or Export Backup First.`
+        );
+        return;
+      }
       setSyncStatus("error");
       setSyncMessage(err instanceof Error ? err.message : "Cloud sync push failed.");
     }
