@@ -779,3 +779,268 @@ describe("Phase 5 Pass 2 Hardening (transactional sync, honest migration, feeds,
     expect(() => fresh.addIpo(bad)).toThrow(/strictly less than upperBandPaisa/);
   });
 });
+
+describe("Phase 5 Pass 3 Remediation", () => {
+  it("#111 local state persistence survives reload and restores the full engine snapshot", async () => {
+    const { persistLocalMutation, decryptLocalCacheSnapshot, getOrCreateLocalVaultKey } = await import("../services/localState");
+    const { loadLocalEncryptedCache } = await import("../services/firebaseSync");
+    const storage = makeMemoryStorage();
+    const key = getOrCreateLocalVaultKey(storage);
+    expect(key).toBeTruthy();
+    const engine = createSeededEngine();
+    const beforeApps = engine.applications.size;
+    const beforeInvestors = engine.investors.size;
+    expect(beforeApps).toBeGreaterThan(0);
+    const ok = await persistLocalMutation({
+      snapshot: engine.exportState(),
+      passphrase: key!,
+      deviceKey: true,
+      baseRevision: 5,
+      deviceId: "dev-pass3",
+      nowIso: PROTOTYPE_NOW_ISO,
+      storage,
+    });
+    expect(ok).toBe(true);
+    const cached = loadLocalEncryptedCache(storage);
+    expect(cached).not.toBeNull();
+    expect(cached!.dirty).toBe(true);
+    expect(cached!.baseRevision).toBe(5);
+    // Simulate reload: a fresh empty engine hydrates from the persisted payload.
+    const reloaded = new CapitalLedgerEngine();
+    expect(reloaded.applications.size).toBe(0);
+    const snap = await decryptLocalCacheSnapshot(cached!, key!);
+    reloaded.restoreState(snap);
+    expect(reloaded.applications.size).toBe(beforeApps);
+    expect(reloaded.investors.size).toBe(beforeInvestors);
+    expect(reloaded.capitalEvents.length).toBe(engine.capitalEvents.length);
+  });
+
+  it("#112 failed push does not advance baseRevision or mark cache clean; mutations are dirty; conflict resolution clears outbox", async () => {
+    const {
+      buildPendingPushCache,
+      buildCleanLocalCache,
+      planPushRevisions,
+      shouldFlushOutboxOnStartup,
+    } = await import("../services/localState");
+    const { saveLocalEncryptedCache, loadLocalEncryptedCache, saveOfflineOutbox, loadOfflineOutbox, clearOfflineOutbox } =
+      await import("../services/firebaseSync");
+    const storage = makeMemoryStorage();
+    const pending = buildPendingPushCache({
+      baseRevision: 5,
+      attemptedRevision: 6,
+      deviceId: "dev-pass3",
+      updatedAt: PROTOTYPE_NOW_ISO,
+      encryptedPayload: "x".repeat(80),
+      checksumSha256: "a".repeat(64),
+    });
+    expect(pending.dirty).toBe(true);
+    expect(pending.baseRevision).toBe(5);
+    saveLocalEncryptedCache(pending, storage);
+    // Failed CAS: cache remains dirty at base 5.
+    const afterFail = loadLocalEncryptedCache(storage)!;
+    expect(afterFail.dirty).toBe(true);
+    expect(afterFail.baseRevision).toBe(5);
+
+    const clean = buildCleanLocalCache({
+      confirmedRevision: 6,
+      deviceId: "dev-pass3",
+      updatedAt: PROTOTYPE_NOW_ISO,
+      encryptedPayload: "y".repeat(80),
+      checksumSha256: "b".repeat(64),
+    });
+    expect(clean.dirty).toBe(false);
+    expect(clean.baseRevision).toBe(6);
+
+    const normal = planPushRevisions({ forceOverride: false, localBaseRevision: 5, cloudRevision: 6, cloudExists: true });
+    expect(normal.allowed).toBe(false);
+    expect(normal.expectedBaseRevision).toBe(5);
+    const okPush = planPushRevisions({ forceOverride: false, localBaseRevision: 5, cloudRevision: 5, cloudExists: true });
+    expect(okPush.allowed).toBe(true);
+    expect(okPush.expectedBaseRevision).toBe(5);
+    expect(okPush.nextRevision).toBe(6);
+    const keepLocal = planPushRevisions({ forceOverride: true, localBaseRevision: 5, cloudRevision: 6, cloudExists: true });
+    expect(keepLocal.expectedBaseRevision).toBe(6);
+    expect(keepLocal.nextRevision).toBe(7);
+
+    const vaultDoc = {
+      schemaVersion: 2 as const,
+      revision: 6,
+      deviceId: "dev-pass3",
+      updatedAt: PROTOTYPE_NOW_ISO,
+      encryptedPayload: "z".repeat(80),
+      checksumSha256: "c".repeat(64),
+      summary: { ipoCount: 0, investorCount: 0, applicationCount: 0, eventCount: 0 },
+    };
+    saveOfflineOutbox({ uid: "uid-fictional-1", vaultDoc, expectedBaseRevision: 5, queuedAt: PROTOTYPE_NOW_ISO }, storage);
+    expect(loadOfflineOutbox(storage)).not.toBeNull();
+    clearOfflineOutbox(storage);
+    expect(loadOfflineOutbox(storage)).toBeNull();
+
+    expect(shouldFlushOutboxOnStartup({ signedIn: true, online: true, hasOutbox: true })).toBe(true);
+    expect(shouldFlushOutboxOnStartup({ signedIn: true, online: false, hasOutbox: true })).toBe(false);
+    expect(shouldFlushOutboxOnStartup({ signedIn: false, online: true, hasOutbox: true })).toBe(false);
+
+    const fs = await import("node:fs");
+    const appSrc = fs.readFileSync(new URL("../App.tsx", import.meta.url), "utf8");
+    expect(appSrc).toContain("commitLocalMutation");
+    expect(appSrc).toContain("shouldFlushOutboxOnStartup");
+    expect(appSrc).toContain("clearOfflineOutbox()");
+    expect(appSrc).toContain("handleExportConflictBackup");
+    expect(appSrc).not.toContain("ipo-tracker-prototype-last-activity");
+    expect(appSrc).not.toContain("prototype");
+  });
+
+  it("#113 worker parses decimal share strings and client routes match the live Worker contract", async () => {
+    const worker = (await import(/* @vite-ignore */ "../../worker/src/index.js")) as {
+      parseShareCount: (v: unknown) => number;
+      redactSensitive: (v: unknown) => string;
+    };
+    expect(worker.parseShareCount("150.00")).toBe(150);
+    expect(worker.parseShareCount("1,150.00")).toBe(1150);
+    expect(worker.parseShareCount("150")).toBe(150);
+    expect(worker.parseShareCount(150)).toBe(150);
+    expect(worker.redactSensitive("bad PAN ABCDE1234F")).not.toContain("ABCDE1234F");
+
+    const seen: string[] = [];
+    const fetchFn: typeof fetch = (async (url: unknown) => {
+      seen.push(String(url));
+      if (String(url).endsWith("/api/ipos")) {
+        return new Response(
+          JSON.stringify({
+            registrar: "mufg",
+            matchedCompany: { id: "101", name: "Fictional Solar Ltd" },
+            availableCompanies: [{ id: "101", name: "Fictional Solar Ltd" }],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          registrar: "mufg",
+          matchedCompany: { id: "101", name: "Fictional Solar Ltd" },
+          availableCompanies: [],
+          results: [{ acctId: "a1", appId: "p1", status: "allotted", shares: 150, appliedShares: 150 }],
+        }),
+        { status: 200 }
+      );
+    }) as unknown as typeof fetch;
+
+    const ipos = (await callAllotmentWorker("/ipos", { registrar: "mufg", ipoName: "Fictional Solar Ltd" }, "fictional-token", {
+      fetchFn,
+    })) as { availableCompanies: Array<{ id: string; name: string }> };
+    expect(seen[0]).toMatch(/\/api\/ipos$/);
+    expect(ipos.availableCompanies[0]!.id).toBe("101");
+
+    const check = (await callAllotmentWorker(
+      "/check",
+      { registrar: "mufg", items: [{ acctId: "a1", appId: "p1", pan: "ABCDE1234F", appliedShares: 150 }] },
+      "fictional-token",
+      { fetchFn }
+    )) as { results: Array<{ allottedShares: number; status: string }> };
+    expect(seen[1]).toMatch(/\/api\/check$/);
+    expect(check.results[0]!.allottedShares).toBe(150);
+    expect(check.results[0]!.status).toBe("allotted");
+
+    const rate = validateWorkerResponse("/api/check", {
+      registrar: "bigshare",
+      matchedCompany: null,
+      availableCompanies: [],
+      results: [{ acctId: "a1", status: "rate_limited", shares: 0, appliedShares: 0, error: "HTTP 429" }],
+    }) as { results: Array<{ status: string }> };
+    expect(rate.results[0]!.status).toBe("rate_limited");
+  });
+
+  it("#114 migrate: blank identifiers stay distinct, closed history does not inflate Planned, categories are case-insensitive, pre-July-2025 SME 1-lot apps survive", () => {
+    const blank: V1Database = {
+      accounts: [
+        { id: "b1", name: "Blank One", pan: "", broker: "Groww", bank: "ICICI" },
+        { id: "b2", name: "Blank Two", broker: "Zerodha", bank: "HDFC" },
+      ],
+      ipos: [],
+      apps: [],
+    };
+    const blankRes = migrateV1ToV2(blank, PROTOTYPE_NOW_ISO);
+    expect(blankRes.snapshot.investors).toHaveLength(2);
+    const hashes = blankRes.snapshot.investors.map((i) => i.panHash);
+    expect(new Set(hashes).size).toBe(2);
+    expect(hashes.every((h) => h.startsWith("v1-missing-pan-"))).toBe(true);
+
+    const closed: V1Database = {
+      accounts: [{ id: "a1", name: "Ananya Verma", pan: "1122", broker: "Groww", bank: "ICICI" }],
+      ipos: [
+        {
+          id: "i1",
+          name: "Fictional Closed Ltd",
+          type: "Mainboard",
+          open: "2026-11-01",
+          close: "2026-11-03",
+          allotd: "2026-11-04",
+          listd: "2026-11-06",
+          lo: "100",
+          hi: "110",
+          lot: "10",
+        },
+      ],
+      apps: [
+        { id: "p1", ipo: "i1", acct: "a1", cat: "retail", lots: 1, date: "2026-11-01", mandate: "Accepted", allot: "Allotted", shares: 10 },
+      ],
+    };
+    const closedRes = migrateV1ToV2(closed, PROTOTYPE_NOW_ISO);
+    expect(closedRes.summary.applicationsMigrated).toBe(1);
+    const eng = new CapitalLedgerEngine();
+    eng.restoreState(closedRes.snapshot);
+    expect(eng.computePortfolioSummary(PROTOTYPE_NOW_ISO).totalPlannedPaisa).toBe(0);
+
+    const cats: V1Database = {
+      accounts: [
+        { id: "a1", name: "Ananya Verma", pan: "1122", broker: "Groww", bank: "ICICI" },
+        { id: "a2", name: "Zoya Sharma", pan: "9988", broker: "Zerodha", bank: "HDFC" },
+      ],
+      ipos: [
+        {
+          id: "m1",
+          name: "Fictional Mainboard Ltd",
+          type: "Mainboard",
+          open: "2026-12-20",
+          close: "2026-12-22",
+          allotd: "2026-12-23",
+          lo: "480",
+          hi: "500",
+          lot: "30",
+        },
+      ],
+      apps: [
+        { id: "c1", ipo: "m1", acct: "a1", cat: "shni", lots: 14, date: "2026-12-20", mandate: "Pending", allot: "Awaiting" },
+        { id: "c2", ipo: "m1", acct: "a2", cat: "BHNI", lots: 68, date: "2026-12-20", mandate: "Pending", allot: "Awaiting" },
+      ],
+    };
+    const catRes = migrateV1ToV2(cats, PROTOTYPE_NOW_ISO);
+    const categories = catRes.snapshot.applications.map((a) => a.category).sort();
+    expect(categories).toContain("snii");
+    expect(categories).toContain("bnii");
+
+    const sme: V1Database = {
+      accounts: [{ id: "s1", name: "SME Investor", pan: "4455", broker: "Groww", bank: "ICICI" }],
+      ipos: [
+        {
+          id: "sme1",
+          name: "Fictional SME Ltd",
+          type: "SME",
+          close: "2025-03-05",
+          allotd: "2025-03-07",
+          listd: "2025-03-11",
+          lo: "90",
+          hi: "100",
+          lot: "1200",
+        },
+      ],
+      apps: [
+        { id: "sa1", ipo: "sme1", acct: "s1", cat: "Retail", lots: 1, date: "2025-03-03", mandate: "Accepted", allot: "Allotted", shares: 1200 },
+      ],
+    };
+    const smeRes = migrateV1ToV2(sme, PROTOTYPE_NOW_ISO);
+    expect(smeRes.summary.applicationsMigrated).toBe(1);
+    expect(smeRes.snapshot.applications[0]!.category).toBe("sme_individual");
+    expect(smeRes.snapshot.ipos[0]!.openDate < "2025-07-01").toBe(true);
+  });
+});

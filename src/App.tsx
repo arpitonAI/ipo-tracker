@@ -44,12 +44,35 @@ import {
   saveOfflineOutbox,
   signInWithGoogle,
   signOutFromGoogle,
+  clearOfflineOutbox,
   subscribeAuth,
   subscribeCloudVault,
   type CloudVaultDocument,
   type SyncStatus,
 } from "./services/firebaseSync";
-import { fetchLiveIpoFeed, mergeLiveFeedIntoEngine } from "./services/ipoFeed";
+import { fetchLiveIpoFeed, mergeLiveFeedIntoEngine, type ProposedTimelineChange } from "./services/ipoFeed";
+import {
+  buildCleanLocalCache,
+  buildPendingPushCache,
+  decryptLocalCacheSnapshot,
+  getOrCreateLocalVaultKey,
+  isLocalDeviceKeyPayload,
+  persistLocalMutation,
+  planPushRevisions,
+  readLocalVaultKey,
+  shouldFlushOutboxOnStartup,
+} from "./services/localState";
+import { readV1CloudDatabase, V1_CLOUD_BACKUP_PRESERVE_KEY } from "./services/v1CloudImport";
+import {
+  callAllotmentWorker,
+  decryptPublishedResults,
+  detectWorkerRegistrar,
+  fetchEncryptedResultsFile,
+  loadDeviceResultsPrivateKey,
+  type WorkerCheckResponse,
+  type WorkerIposResponse,
+} from "./services/allotmentFeed";
+import { getFirebaseIdToken, sha256Hex } from "./services/firebaseSync";
 import type { User } from "firebase/auth";
 import { decryptBackup, encryptBackup, MIN_PASSPHRASE_LENGTH } from "./engine/backup";
 import {
@@ -64,6 +87,9 @@ import {
 import {
   AllotmentStatus,
   ApplicationCategory,
+  InvestorEntityType,
+  LAKH_2,
+  LAKH_5,
   ReconciliationStatus,
   formatINR,
   parseRupeeInputToPaisa,
@@ -156,11 +182,70 @@ export default function App({ clock }: AppProps = {}) {
     setTick((t) => t + 1);
   };
 
+  const updateBaseRevision = (rev: number) => {
+    localBaseRevisionRef.current = rev;
+    setLocalBaseRevision(rev);
+  };
+  const updateDirty = (dirty: boolean) => {
+    localDirtyRef.current = dirty;
+    setLocalDirty(dirty);
+  };
+
+  /**
+   * Pass 3: single commit point after EVERY user mutation.
+   * Marks local data dirty immediately and persists the encrypted local snapshot
+   * (vault passphrase when unlocked, otherwise this device's local vault key) so a reload
+   * never loses edits. baseRevision (last cloud-confirmed revision) is never advanced here.
+   */
+  const commitLocalMutation = () => {
+    engine.syncTimelineEstimates(nowIso());
+    setTick((t) => t + 1);
+    setHasUserData(true);
+    updateDirty(true);
+    const snapshot = engine.exportState();
+    const pass = syncPassphraseRef.current;
+    const usePass = pass.length >= MIN_PASSPHRASE_LENGTH;
+    const key = usePass ? pass : getOrCreateLocalVaultKey();
+    if (!key) {
+      setLocalPersistWarning(
+        "Browser storage is unavailable, so edits cannot be saved on this device. Export an encrypted backup before closing."
+      );
+      return;
+    }
+    const baseRevision = localBaseRevisionRef.current;
+    const stamp = nowIso();
+    persistChainRef.current = persistChainRef.current
+      .then(async () => {
+        const ok = await persistLocalMutation({
+          snapshot,
+          passphrase: key,
+          deviceKey: !usePass,
+          baseRevision,
+          deviceId,
+          nowIso: stamp,
+        });
+        setLocalPersistWarning(
+          ok ? null : "Local encrypted save failed (browser storage full or unavailable). Export an encrypted backup now."
+        );
+      })
+      .catch(() => {
+        setLocalPersistWarning("Local encrypted save failed. Export an encrypted backup now.");
+      });
+  };
+
+  /** Writes the clean cache only after a cloud write/pull has been confirmed. */
+  const persistCleanCache = async (confirmedRevision: number, encryptedPayload: string, checksumSha256: string, updatedAt: string) => {
+    await persistChainRef.current;
+    saveLocalEncryptedCache(
+      buildCleanLocalCache({ confirmedRevision, deviceId, updatedAt, encryptedPayload, checksumSha256 })
+    );
+  };
+
   const [primaryTab, setPrimaryTab] = useState<PrimaryTab>("home");
   const [activeIpoId, setActiveIpoId] = useState<string | null>(null);
   const [ipoSubTab, setIpoSubTab] = useState<IpoSubTab>("applications");
 
-  // Auto-lock 5-minute prototype demo
+  // Auto-lock after 5 minutes of inactivity
   const [locked, setLocked] = useState(false);
   const [autoLockEnabled, setAutoLockEnabled] = useState(true);
 
@@ -174,6 +259,18 @@ export default function App({ clock }: AppProps = {}) {
   const [localBaseRevision, setLocalBaseRevision] = useState<number>(0);
   const [localDirty, setLocalDirty] = useState<boolean>(false);
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
+
+  // Pass 3 local persistence: refs mirror sync metadata so async persistence never reads stale state.
+  const localBaseRevisionRef = useRef(0);
+  const localDirtyRef = useRef(false);
+  const syncPassphraseRef = useRef("");
+  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const localRestoreStateRef = useRef<"pending" | "done">("pending");
+  const [localRestoreNeeded, setLocalRestoreNeeded] = useState(false);
+  const [localRestorePassphrase, setLocalRestorePassphrase] = useState("");
+  const [localRestoreError, setLocalRestoreError] = useState<string | null>(null);
+  const [localPersistWarning, setLocalPersistWarning] = useState<string | null>(null);
+  const [proposedTimelineChanges, setProposedTimelineChanges] = useState<ProposedTimelineChange[]>([]);
   const [feedMessage, setFeedMessage] = useState<string>("");
   const [hasV1LocalData, setHasV1LocalData] = useState<boolean>(() => {
     try {
@@ -219,6 +316,60 @@ export default function App({ clock }: AppProps = {}) {
 
   // Application Detail Drawer (Allotments tab tap-to-inspect history + timeline)
   const [detailAppId, setDetailAppId] = useState<string | null>(null);
+
+  // ---- Pass 3 production screens ----
+  type InvestorForm = {
+    id: string | null;
+    fullName: string;
+    entityType: InvestorEntityType;
+    pan: string;
+    demats: Array<{ id: string; broker: string; demat: string; maskedDemat: string }>;
+    banks: Array<{ id: string; bankName: string; account: string; maskedAccount: string }>;
+    shareholderIpos: string[];
+    employeeIpos: string[];
+    policyholderIpos: string[];
+  };
+  const [investorForm, setInvestorForm] = useState<InvestorForm | null>(null);
+  const [investorFormError, setInvestorFormError] = useState<string | null>(null);
+  const [revealIds, setRevealIds] = useState(false);
+
+  type IpoForm = {
+    id: string | null;
+    name: string;
+    board: "mainboard" | "sme";
+    openDate: string;
+    closeDate: string;
+    allotmentDate: string;
+    unlockLocal: string;
+    listingDate: string;
+    lowerRs: string;
+    upperRs: string;
+    lotSize: string;
+    finalRs: string;
+    registrar: string;
+    shareholder: boolean;
+    employee: boolean;
+    policyholder: boolean;
+    employeeDiscRs: string;
+    shareholderDiscRs: string;
+    policyholderDiscRs: string;
+  };
+  const [ipoForm, setIpoForm] = useState<IpoForm | null>(null);
+  const [ipoFormError, setIpoFormError] = useState<string | null>(null);
+
+  const [blockAppId, setBlockAppId] = useState<string | null>(null);
+  const [blockRef, setBlockRef] = useState("");
+  const [blockDate, setBlockDate] = useState(() => todayDateStr());
+  const [blockError, setBlockError] = useState<string | null>(null);
+
+  const [allotmentCheckBusy, setAllotmentCheckBusy] = useState(false);
+  const [allotmentCheckMsg, setAllotmentCheckMsg] = useState<string | null>(null);
+  const [ephemeralPans, setEphemeralPans] = useState<Record<string, string>>({});
+  const [manualAllotAppId, setManualAllotAppId] = useState<string | null>(null);
+  const [manualAllotStatus, setManualAllotStatus] = useState<AllotmentStatus>("allotted");
+  const [manualAllotShares, setManualAllotShares] = useState("");
+  const [v1CloudPasscode, setV1CloudPasscode] = useState("");
+  const [extraQuotas, setExtraQuotas] = useState<Record<string, ApplicationCategory[]>>({});
 
   const [toast, setToast] = useState<string | null>(null);
   const notify = (msg: string) => {
@@ -314,7 +465,7 @@ export default function App({ clock }: AppProps = {}) {
 
   const handleDelay24h = (ipoId: string) => {
     const entry = engine.delayUnlockBy24h(ipoId, nowIso());
-    refresh();
+    commitLocalMutation();
     notify(`Unlock delayed +24h to ${entry.newUnlockDatetime.slice(0, 16).replace("T", " ")} IST`);
   };
 
@@ -348,7 +499,7 @@ export default function App({ clock }: AppProps = {}) {
     }
     setSelectMode(false);
     setSelectedIds(new Set());
-    refresh();
+    commitLocalMutation();
     const notes: string[] = [];
     if (skippedDrafts > 0) notes.push(`${skippedDrafts} draft application(s) skipped — drafts must be submitted first`);
     notes.push(...failures);
@@ -411,7 +562,7 @@ export default function App({ clock }: AppProps = {}) {
     }
   };
 
-  // Real decrypt + validate + restore of prototype state
+  // Real decrypt + validate + restore of the encrypted backup
   const handleRestoreBackup = async (raw: string) => {
     if (!raw.trim()) {
       setBackupStatus("Choose a backup .json file or paste its contents first.", true);
@@ -436,7 +587,7 @@ export default function App({ clock }: AppProps = {}) {
       setRestoreJsonText("");
       setRestoreFileText("");
       setRestoreFileName("");
-      refresh();
+      commitLocalMutation();
       setBackupStatus(
         `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
       );
@@ -479,6 +630,8 @@ export default function App({ clock }: AppProps = {}) {
         authUser.uid,
         (docData) => {
           setCloudVaultDoc(docData);
+          // Never let a cloud pull race ahead of restoring the persisted local snapshot.
+          if (localRestoreStateRef.current !== "done") return;
           const decision = evaluateSyncAction(
             {
               hasLocalData: hasUserData || engine.applications.size > 0 || engine.investors.size > 0,
@@ -505,12 +658,19 @@ export default function App({ clock }: AppProps = {}) {
             if (syncPassphrase.length >= MIN_PASSPHRASE_LENGTH && docData) {
               void decryptCloudVaultDocument(docData, syncPassphrase)
                 .then((snap) => {
+                  // A dirty local snapshot is never auto-replaced by a cloud pull.
+                  if (localDirtyRef.current) {
+                    setSyncStatus("conflict");
+                    setSyncMessage("This device has unsynced local edits. Choose Keep Cloud, Keep Local, or Export Backup First.");
+                    return;
+                  }
                   engine.restoreState(snap);
-                  setLocalBaseRevision(docData.revision);
-                  setLocalDirty(false);
+                  updateBaseRevision(docData.revision);
+                  updateDirty(false);
                   setHasUserData(true);
                   setSyncStatus("synced");
                   setSyncMessage(`Synced from cloud (rev ${docData.revision}).`);
+                  void persistCleanCache(docData.revision, docData.encryptedPayload, docData.checksumSha256, docData.updatedAt);
                   refresh();
                 })
                 .catch(() => {
@@ -537,7 +697,7 @@ export default function App({ clock }: AppProps = {}) {
     return () => {
       if (unsubVault) unsubVault();
     };
-  }, [authUser, hasUserData, localBaseRevision, localDirty, syncPassphrase, deviceId]);
+  }, [authUser, hasUserData, localBaseRevision, localDirty, syncPassphrase, deviceId, localRestoreNeeded]);
 
   // Auto-flush offline outbox whenever connectivity returns
   useEffect(() => {
@@ -546,8 +706,14 @@ export default function App({ clock }: AppProps = {}) {
       void flushOfflineOutbox(authUser.uid)
         .then((res) => {
           if (res.flushed && res.revision !== undefined) {
-            setLocalBaseRevision(res.revision);
-            setLocalDirty(false);
+            updateBaseRevision(res.revision);
+            // Edits made after the queued snapshot keep the device dirty.
+            const cached = loadLocalEncryptedCache();
+            const stillDirty = Boolean(cached && cached.dirty && cached.revision > res.revision);
+            updateDirty(stillDirty);
+            if (cached && !stillDirty) {
+              saveLocalEncryptedCache({ ...cached, revision: res.revision, baseRevision: res.revision, dirty: false });
+            }
             setSyncStatus("synced");
             setSyncMessage(`Flushed offline changes to cloud (rev ${res.revision}).`);
           }
@@ -565,6 +731,17 @@ export default function App({ clock }: AppProps = {}) {
         });
     };
     window.addEventListener("online", onOnline);
+    // Pass 3: also flush once on startup when the browser is already online.
+    const online = typeof navigator === "undefined" ? true : navigator.onLine;
+    if (
+      shouldFlushOutboxOnStartup({
+        signedIn: Boolean(authUser),
+        online,
+        hasOutbox: Boolean(loadOfflineOutbox()),
+      })
+    ) {
+      onOnline();
+    }
     return () => window.removeEventListener("online", onOnline);
   }, [authUser]);
 
@@ -573,7 +750,15 @@ export default function App({ clock }: AppProps = {}) {
     try {
       const feed = await fetchLiveIpoFeed(import.meta.env.BASE_URL);
       const res = mergeLiveFeedIntoEngine(engine, feed, todayDateStr());
-      refresh();
+      if (res.proposedTimelineChanges.length > 0) {
+        setProposedTimelineChanges((prev) => {
+          const byId = new Map(prev.map((c) => [c.ipoId, c]));
+          for (const c of res.proposedTimelineChanges) byId.set(c.ipoId, c);
+          return [...byId.values()];
+        });
+      }
+      if (res.added + res.updated > 0) commitLocalMutation();
+      else refresh();
       setFeedMessage(
         `Live NSE feed synced: +${res.added} new, ${res.updated} updated (${res.skippedVerified} verified kept).${res.generated ? " Updated " + res.generated.slice(0, 10) : ""}`
       );
@@ -584,14 +769,85 @@ export default function App({ clock }: AppProps = {}) {
 
   useEffect(() => {
     void handleRefreshLiveFeed();
-    // Restore local encrypted cache metadata if present
+    // Restore the actual persisted local snapshot (not just metadata) before any cloud sync decision.
     const cached = loadLocalEncryptedCache();
     if (cached) {
-      setLocalBaseRevision(cached.baseRevision);
-      setLocalDirty(cached.dirty);
+      updateBaseRevision(cached.baseRevision);
+      updateDirty(cached.dirty);
+      const deviceKey = readLocalVaultKey();
+      if (isLocalDeviceKeyPayload(cached.encryptedPayload) && deviceKey) {
+        void decryptLocalCacheSnapshot(cached, deviceKey)
+          .then((snap) => {
+            engine.restoreState(snap);
+            setHasUserData(true);
+            localRestoreStateRef.current = "done";
+            refresh();
+          })
+          .catch(() => {
+            localRestoreStateRef.current = "done";
+            setLocalRestoreNeeded(true);
+            setLocalRestoreError("Saved data on this device could not be decrypted automatically. Enter your vault passphrase to restore it.");
+          });
+      } else {
+        setLocalRestoreNeeded(true);
+      }
+    } else {
+      localRestoreStateRef.current = "done";
     }
   }, []);
 
+
+  // Conflict-card export uses the ACTIVE vault passphrase (syncPassphrase), never the separate backup field.
+  const handleExportConflictBackup = async () => {
+    const pass = syncPassphraseRef.current || syncPassphrase;
+    if (pass.length < MIN_PASSPHRASE_LENGTH) {
+      setSyncMessage(`Enter your vault sync passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) above, then export the local backup.`);
+      return;
+    }
+    try {
+      const envelope = await encryptBackup(engine.exportState(), pass, nowIso());
+      const blob = new Blob([JSON.stringify(envelope, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `ipo-tracker-conflict-local-backup-${todayDateStr()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setSyncMessage("Local backup exported with your vault passphrase. Nothing was overwritten.");
+    } catch (err) {
+      setSyncMessage(err instanceof Error ? err.message : "Backup export failed.");
+    }
+  };
+
+  const handleRestoreLocalCache = async () => {
+    const cached = loadLocalEncryptedCache();
+    if (!cached) {
+      setLocalRestoreNeeded(false);
+      localRestoreStateRef.current = "done";
+      return;
+    }
+    try {
+      const snap = await decryptLocalCacheSnapshot(cached, localRestorePassphrase);
+      engine.restoreState(snap);
+      updateBaseRevision(cached.baseRevision);
+      updateDirty(cached.dirty);
+      setHasUserData(true);
+      setLocalRestoreNeeded(false);
+      setLocalRestoreError(null);
+      localRestoreStateRef.current = "done";
+      if (localRestorePassphrase.length >= MIN_PASSPHRASE_LENGTH && !syncPassphraseRef.current) {
+        setSyncPassphrase(localRestorePassphrase);
+        syncPassphraseRef.current = localRestorePassphrase;
+      }
+      setLocalRestorePassphrase("");
+      refresh();
+      notify(`Restored saved data from this device: ${engine.applications.size} applications, ${engine.investors.size} investors.`);
+    } catch {
+      setLocalRestoreError("Could not decrypt the saved data on this device. Check the vault passphrase.");
+    }
+  };
   const handleGoogleSignIn = async () => {
     try {
       setSyncStatus("syncing");
@@ -607,6 +863,7 @@ export default function App({ clock }: AppProps = {}) {
     try {
       await signOutFromGoogle();
       setSyncPassphrase("");
+      syncPassphraseRef.current = "";
       setSyncStatus("signed_out");
       setSyncMessage("Signed out cleanly.");
     } catch (err) {
@@ -620,8 +877,20 @@ export default function App({ clock }: AppProps = {}) {
       setSyncMessage(`Enter a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) to encrypt before syncing.`);
       return;
     }
-    const nextRev = Math.max(localBaseRevision, cloudVaultDoc?.revision ?? 0) + 1;
-    const expectedBaseRevision = nextRev - 1;
+    const plan = planPushRevisions({
+      forceOverride,
+      localBaseRevision: localBaseRevisionRef.current,
+      cloudRevision: cloudVaultDoc?.revision ?? null,
+      cloudExists: Boolean(cloudVaultDoc),
+    });
+    const nextRev = plan.nextRevision;
+    // Normal pushes ALWAYS use the local base revision as the CAS expectation.
+    const expectedBaseRevision = plan.expectedBaseRevision;
+    if (!plan.allowed) {
+      setSyncStatus("conflict");
+      setSyncMessage(plan.reason ?? "Cloud revision differs from this device. Resolve by choosing Keep Cloud or Keep Local.");
+      return;
+    }
     const preDecision = evaluateSyncAction(
       {
         hasLocalData: hasUserData || engine.applications.size > 0 || engine.investors.size > 0,
@@ -637,11 +906,7 @@ export default function App({ clock }: AppProps = {}) {
         updatedAt: cloudVaultDoc?.updatedAt ?? "",
       }
     );
-    if (
-      !forceOverride &&
-      (preDecision === "CONFLICT" ||
-        (cloudVaultDoc && cloudVaultDoc.revision > localBaseRevision && localDirty))
-    ) {
+    if (!forceOverride && preDecision === "CONFLICT") {
       setSyncStatus("conflict");
       setSyncMessage("Conflict detected — resolve by choosing Keep Cloud or Keep Local.");
       return;
@@ -655,15 +920,19 @@ export default function App({ clock }: AppProps = {}) {
         deviceId,
         nowIso: nowIso(),
       });
-      const cacheSaved = saveLocalEncryptedCache({
-        revision: vaultDoc.revision,
-        baseRevision: vaultDoc.revision,
-        dirty: false,
-        deviceId,
-        updatedAt: vaultDoc.updatedAt,
-        encryptedPayload: vaultDoc.encryptedPayload,
-        checksumSha256: vaultDoc.checksumSha256,
-      });
+      // Before the transaction succeeds the cache stays DIRTY and keeps the last cloud-confirmed baseRevision.
+      await persistChainRef.current;
+      const cacheSaved = saveLocalEncryptedCache(
+        buildPendingPushCache({
+          baseRevision: localBaseRevisionRef.current,
+          attemptedRevision: vaultDoc.revision,
+          deviceId,
+          updatedAt: vaultDoc.updatedAt,
+          encryptedPayload: vaultDoc.encryptedPayload,
+          checksumSha256: vaultDoc.checksumSha256,
+        })
+      );
+      updateDirty(true);
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         const queued = saveOfflineOutbox({ uid: authUser.uid, vaultDoc, expectedBaseRevision, queuedAt: nowIso() });
         if (!queued) {
@@ -681,8 +950,19 @@ export default function App({ clock }: AppProps = {}) {
         return;
       }
       await pushCloudVault(authUser.uid, vaultDoc, expectedBaseRevision);
-      setLocalBaseRevision(vaultDoc.revision);
-      setLocalDirty(false);
+      // Only now is the write confirmed: advance baseRevision and mark clean.
+      updateBaseRevision(vaultDoc.revision);
+      updateDirty(false);
+      saveLocalEncryptedCache(
+        buildCleanLocalCache({
+          confirmedRevision: vaultDoc.revision,
+          deviceId,
+          updatedAt: vaultDoc.updatedAt,
+          encryptedPayload: vaultDoc.encryptedPayload,
+          checksumSha256: vaultDoc.checksumSha256,
+        })
+      );
+      if (forceOverride) clearOfflineOutbox();
       setHasUserData(true);
       setSyncStatus("synced");
       setSyncMessage(
@@ -724,9 +1004,18 @@ export default function App({ clock }: AppProps = {}) {
       setSelectMode(reset.selectMode);
       setSummarySheetOpen(reset.summarySheetOpen);
       setPlanErrors(reset.planErrors);
-      setLocalBaseRevision(cloudVaultDoc.revision);
-      setLocalDirty(false);
+      updateBaseRevision(cloudVaultDoc.revision);
+      updateDirty(false);
       setHasUserData(true);
+      clearOfflineOutbox();
+      localRestoreStateRef.current = "done";
+      setLocalRestoreNeeded(false);
+      await persistCleanCache(
+        cloudVaultDoc.revision,
+        cloudVaultDoc.encryptedPayload,
+        cloudVaultDoc.checksumSha256,
+        cloudVaultDoc.updatedAt
+      );
       setSyncStatus("synced");
       setSyncMessage(`Pulled & decrypted cloud vault (rev ${cloudVaultDoc.revision}).`);
       refresh();
@@ -760,7 +1049,7 @@ export default function App({ clock }: AppProps = {}) {
       setHasUserData(true);
       setLocalDirty(true);
       setHasV1LocalData(false);
-      refresh();
+      commitLocalMutation();
       setBackupStatus(
         `Migrated v1 -> v2: ${res.summary.investorsMigrated} investors, ${res.summary.iposMigrated} IPOs, ${res.summary.applicationsMigrated} apps. Original v1 backup preserved safely.`
       );
@@ -774,7 +1063,7 @@ export default function App({ clock }: AppProps = {}) {
     demo.syncTimelineEstimates(nowIso());
     engine.restoreState(demo.exportState());
     setHasUserData(true);
-    refresh();
+    commitLocalMutation();
     setBackupStatus("Loaded fictional sample workspace for exploration.");
   };
 
@@ -824,12 +1113,12 @@ export default function App({ clock }: AppProps = {}) {
           <Lock size={32} color="#0F172A" style={{ marginBottom: 12 }} />
           <div style={{ fontSize: 18, fontWeight: 700 }}>Session Auto-Locked</div>
           <div style={{ fontSize: 13, color: "#64748B", marginTop: 6, marginBottom: 18 }}>
-            Auto-lock triggers after 5 minutes of inactivity. All prototype data shown is 100% fictional.
+            Auto-lock triggers after 5 minutes of inactivity. Your data stays encrypted on this device.
           </div>
           <button className="btn btn-primary" style={{ width: "100%" }} onClick={() => {
               lastActivityRef.current = Date.now();
               try {
-                localStorage.setItem("ipo-tracker-prototype-last-activity", String(Date.now()));
+                localStorage.setItem("ipo-tracker-v2-last-activity", String(Date.now()));
               } catch {
                 /* ignore */
               }
@@ -933,8 +1222,9 @@ export default function App({ clock }: AppProps = {}) {
             "retail",
             "snii",
             "bnii",
-            ...(activeIpo.quotas.shareholder.enabled ? (["shareholder"] as ApplicationCategory[]) : []),
-            ...(activeIpo.quotas.employee.enabled ? (["employee"] as ApplicationCategory[]) : []),
+            ...(activeIpo.quotas.shareholder.enabled || (extraQuotas[activeIpo.id] ?? []).includes("shareholder") ? (["shareholder"] as ApplicationCategory[]) : []),
+            ...(activeIpo.quotas.employee.enabled || (extraQuotas[activeIpo.id] ?? []).includes("employee") ? (["employee"] as ApplicationCategory[]) : []),
+            ...(activeIpo.quotas.policyholder.enabled || (extraQuotas[activeIpo.id] ?? []).includes("policyholder") ? (["policyholder"] as ApplicationCategory[]) : []),
           ]
         : ["sme_individual", "snii", "bnii"];
 
@@ -1007,9 +1297,9 @@ export default function App({ clock }: AppProps = {}) {
                     engine.verifyIpoTimeline({
                       ipoId: activeIpo.id,
                       verifiedAt: nowIso(),
-                      source: "User confirmed revised timeline (prototype)",
+                      source: "User confirmed revised timeline",
                     });
-                    refresh();
+                    commitLocalMutation();
                     notify("Timeline marked verified — auto-settlement eligible again");
                   }}
                 >
@@ -1028,6 +1318,30 @@ export default function App({ clock }: AppProps = {}) {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
+                {activeIpo.board === "mainboard" && (
+                  <div className="pill-row">
+                    {(["shareholder", "employee", "policyholder"] as ApplicationCategory[]).map((q) => {
+                      const on = (extraQuotas[activeIpo.id] ?? []).includes(q) || (q === "shareholder" ? activeIpo.quotas.shareholder.enabled : q === "employee" ? activeIpo.quotas.employee.enabled : activeIpo.quotas.policyholder.enabled);
+                      return (
+                        <button key={q} className={`pill ${on ? "active" : ""}`} onClick={() => {
+                          setExtraQuotas((prev) => {
+                            const cur = prev[activeIpo.id] ?? [];
+                            const next = cur.includes(q) ? cur.filter((x) => x !== q) : [...cur, q];
+                            return { ...prev, [activeIpo.id]: next };
+                          });
+                          const ipo = engine.ipos.get(activeIpo.id);
+                          if (ipo && q in ipo.quotas) {
+                            ipo.quotas[q as "shareholder" | "employee" | "policyholder"].enabled = true;
+                            commitLocalMutation();
+                          }
+                          setDraftCategory(q);
+                        }}>
+                          {q[0]!.toUpperCase() + q.slice(1)} quota
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 {/* Dedicated Row 1: Category selector pills */}
                 <div className="pill-row">
                   {availableCategories.map((cat) => (
@@ -1149,6 +1463,21 @@ export default function App({ clock }: AppProps = {}) {
 
           {ipoSubTab === "allotments" && (
             <>
+              <div className="card form-stack">
+                <div style={{ fontSize: 13, fontWeight: 700 }}>Check allotments</div>
+                <div style={{ fontSize: 12, color: "#64748B" }}>Full PANs are used only for this live check and are never saved. v2 stores masked IDs only.</div>
+                {ipoApps.map((app) => (
+                  <div key={app.id} className="form-grid-2">
+                    <div style={{ fontSize: 12, alignSelf: "center" }}>{app.snapshot.investorFullName}</div>
+                    <input className="search-input" autoCapitalize="characters" maxLength={10} placeholder="Full PAN (not saved)" value={ephemeralPans[app.investorId] ?? ""} onChange={(e) => setEphemeralPans((prev) => ({ ...prev, [app.investorId]: e.target.value.toUpperCase() }))} />
+                  </div>
+                ))}
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button className="btn btn-sm btn-primary" disabled={allotmentCheckBusy} onClick={() => void runLiveAllotmentCheck(activeIpo.id)}>Live registrar check</button>
+                  <button className="btn btn-sm" disabled={allotmentCheckBusy} onClick={() => void importPublishedAllotments(activeIpo.id)}>Import published results</button>
+                </div>
+                {allotmentCheckMsg && <div style={{ fontSize: 12, color: "#334155" }}>{allotmentCheckMsg}</div>}
+              </div>
               <input
                 className="search-input"
                 placeholder="Search investor or bank in Allotments..."
@@ -1184,6 +1513,7 @@ export default function App({ clock }: AppProps = {}) {
                         </div>
                       </div>
                       <div className="row-right">
+                        <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); setManualAllotAppId(app.id); setManualAllotShares(String(app.allottedShares || "")); }}>Manual</button>
                         <span className={`badge ${tone}`}>{formatAllotmentLabel(app.allotmentStatus)}</span>
                         <div style={{ fontSize: 12, color: "#334155" }}>
                           {app.allottedShares > 0 ? `${app.allottedShares} shares` : "0 shares"}
@@ -1334,6 +1664,16 @@ export default function App({ clock }: AppProps = {}) {
                         <div style={{ fontSize: 12, fontWeight: 600 }}>
                           {formatINR(pos.pendingEffectivePaisa || pos.confirmedBlockedPaisa)}
                         </div>
+                        {!selectMode && (
+                          <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                            {!app.submitted && (
+                              <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); try { engine.submitApplication(app.id, nowIso()); commitLocalMutation(); notify("Application submitted"); } catch (err) { notify(err instanceof Error ? err.message : "Submit failed"); } }}>Mark submitted</button>
+                            )}
+                            {pos.confirmedBlockedPaisa === 0 && app.allotmentStatus === "not_checked" && (
+                              <button className="btn btn-sm btn-primary" onClick={(e) => { e.stopPropagation(); setBlockAppId(app.id); setBlockRef(""); setBlockDate(todayDateStr()); setBlockError(null); }}>Confirm bank block</button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1515,10 +1855,16 @@ export default function App({ clock }: AppProps = {}) {
     if (primaryTab === "ipos") {
       return (
         <div className="content">
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-primary" onClick={() => openIpoForm(null)}>Add IPO</button>
+          </div>
           {ipos.map((ipo) => {
             const count = allApps.filter((a) => a.ipoId === ipo.id).length;
             return (
               <div key={ipo.id} className="card" style={{ cursor: "pointer" }} onClick={() => openIpoWorkspace(ipo.id)}>
+                <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 6 }}>
+                  <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); openIpoForm(ipo.id); }}>Edit terms</button>
+                </div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
                   <div>
                     <div className="investor-name" style={{ fontSize: 16 }}>{ipo.name}</div>
@@ -1544,6 +1890,10 @@ export default function App({ clock }: AppProps = {}) {
       );
       return (
         <div className="content">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button className="btn btn-primary" onClick={() => openInvestorForm(null)}>Add investor / entity</button>
+            <button className="btn" onClick={() => setRevealIds((v) => !v)}>{revealIds ? "Mask IDs" : "Show masked IDs"}</button>
+          </div>
           <input
             className="search-input"
             placeholder={`Search ${liveInvestors.length} investors (A–Z)...`}
@@ -1552,12 +1902,15 @@ export default function App({ clock }: AppProps = {}) {
           />
           <div className="card">
             {list.map((inv) => (
-              <div key={inv.id} className="row-item">
+              <div key={inv.id} className="row-item" style={{ cursor: "pointer" }} onClick={() => openInvestorForm(inv.id)}>
                 <div className="row-left">
                   <div>
                     <div className="investor-name">{inv.fullName}</div>
                     <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                      {inv.entityType.toUpperCase()} · {inv.maskedPan} · {inv.banks[0].bankName} ({inv.banks[0].maskedAccount})
+                      {inv.entityType.toUpperCase()} · {revealIds ? inv.maskedPan : "PAN masked"} · {inv.banks[0]?.bankName} ({revealIds ? inv.banks[0]?.maskedAccount : "••••"})
+                    </div>
+                    <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
+                      {inv.demats.map((d) => `${d.broker} ${revealIds ? d.maskedDemat : "DP-••••"}`).join(" · ")}
                     </div>
                   </div>
                 </div>
@@ -1577,6 +1930,32 @@ export default function App({ clock }: AppProps = {}) {
 
     return (
       <div className="content">
+        <div className="card form-stack">
+          <div style={{ fontSize: 14, fontWeight: 700 }}>Applications needing bank action</div>
+          {allApps.filter((a) => {
+            const pos = engine.computePosition(a.id, nowIso());
+            return pos.plannedAmountPaisa > 0 || !a.submitted || (pos.confirmedBlockedPaisa === 0 && pos.plannedAmountPaisa > 0);
+          }).slice(0, 40).map((app) => {
+            const pos = engine.computePosition(app.id, nowIso());
+            return (
+              <div key={app.id} className="row-item">
+                <div className="row-left">
+                  <div>
+                    <div className="investor-name">{app.snapshot.investorFullName}</div>
+                    <div style={{ fontSize: 12, color: "#64748B" }}>{app.snapshot.ipoName} · {app.submitted ? "Submitted" : "Draft"} · Planned {formatINR(pos.plannedAmountPaisa)}</div>
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 4, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                  {!app.submitted && <button className="btn btn-sm" onClick={() => { try { engine.submitApplication(app.id, nowIso()); commitLocalMutation(); notify("Application submitted"); } catch (err) { notify(err instanceof Error ? err.message : "Submit failed"); } }}>Mark submitted</button>}
+                  <button className="btn btn-sm btn-primary" onClick={() => { setBlockAppId(app.id); setBlockRef(""); setBlockDate(todayDateStr()); setBlockError(null); }}>Confirm bank block</button>
+                  <button className="btn btn-sm" onClick={() => openExceptionSheet(app.id)}>Settlement</button>
+                  <button className="btn btn-sm" onClick={() => openIpoWorkspace(app.ipoId, "allotments")}>Check allotment</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
         <div className="card">
           <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 6 }}>Capital Reconciliation Breakdown</div>
           <div style={{ fontSize: 12, color: "#64748B", lineHeight: 1.6 }}>
@@ -1802,7 +2181,7 @@ export default function App({ clock }: AppProps = {}) {
                   evidenceReference: overrideRef.trim() || `MANUAL-${overrideLeg.toUpperCase()}-${Date.now()}`,
                 });
                 setSheetAppId(null);
-                refresh();
+                commitLocalMutation();
                 notify(
                   overrideLeg === "debit"
                     ? `Recorded bank debit ${formatINR(parsedPaisa)}`
@@ -1874,7 +2253,7 @@ export default function App({ clock }: AppProps = {}) {
                   });
                   setSheetError(null);
                   setSheetAppId(null);
-                  refresh();
+                  commitLocalMutation();
                   notify("Flagged as Still blocked / Bank delay");
                 } catch (err) {
                   setSheetError(err instanceof Error ? err.message : "Could not flag bank delay");
@@ -1900,7 +2279,7 @@ export default function App({ clock }: AppProps = {}) {
                       note: "User tapped Clear delay flag",
                     });
                     setSheetAppId(null);
-                    refresh();
+                    commitLocalMutation();
                     notify("Delay flag cleared — back to timeline auto-settlement where eligible");
                   } catch (err) {
                     setSheetError(err instanceof Error ? err.message : "Could not clear delay flag");
@@ -1945,7 +2324,7 @@ export default function App({ clock }: AppProps = {}) {
                       note: "User recorded bank refund",
                     });
                     setSheetAppId(null);
-                    refresh();
+                    commitLocalMutation();
                     notify(`Recorded bank refund ${formatINR(parsed)}`);
                   } catch (err) {
                     setSheetError(err instanceof Error ? err.message : "Refund rejected");
@@ -1975,7 +2354,7 @@ export default function App({ clock }: AppProps = {}) {
                     note: "User tapped Undo / Reverse last bank entry",
                   });
                   setSheetAppId(null);
-                  refresh();
+                  commitLocalMutation();
                   notify(`Reversed ${lastBankEv.type.replace(/_/g, " ")} (${formatINR(lastBankEv.amountPaisa)})`);
                 } catch (err) {
                   setSheetError(err instanceof Error ? err.message : "Could not reverse event");
@@ -2112,7 +2491,10 @@ export default function App({ clock }: AppProps = {}) {
                   autoComplete="current-password"
                   placeholder="Passphrase to encrypt/decrypt cloud vault"
                   value={syncPassphrase}
-                  onChange={(e) => setSyncPassphrase(e.target.value)}
+                  onChange={(e) => {
+                    setSyncPassphrase(e.target.value);
+                    syncPassphraseRef.current = e.target.value;
+                  }}
                   style={{ marginBottom: 8 }}
                 />
 
@@ -2136,7 +2518,7 @@ export default function App({ clock }: AppProps = {}) {
                       <button className="btn btn-sm btn-primary" onClick={() => void handlePushToCloud(true)}>
                         Keep Local (push rev {Math.max(localBaseRevision, cloudVaultDoc?.revision ?? 0) + 1})
                       </button>
-                      <button className="btn btn-sm" onClick={() => void handleExportEncryptedBackup()}>
+                      <button className="btn btn-sm" onClick={() => void handleExportConflictBackup()}>
                         <Download size={13} /> Export Local Backup First (.json)
                       </button>
                     </div>
@@ -2172,6 +2554,14 @@ export default function App({ clock }: AppProps = {}) {
               <button className="btn btn-sm" onClick={() => void handleRefreshLiveFeed()}>
                 <RefreshCw size={13} /> Refresh Live NSE IPO Feed
               </button>
+              {authUser && (
+                <>
+                  <input type="password" className="search-input" placeholder="v1 sync passcode (only if cloud PANs are locked)" value={v1CloudPasscode} onChange={(e) => setV1CloudPasscode(e.target.value)} />
+                  <button className="btn btn-sm" onClick={() => void handleImportV1Cloud()}>
+                    <Database size={13} /> Import legacy v1 cloud data (read-only)
+                  </button>
+                </>
+              )}
               {hasV1LocalData && (
                 <button className="btn btn-sm btn-primary" onClick={handleMigrateV1Local}>
                   <Database size={13} /> Migrate Existing v1 Data (Non-Destructive)
@@ -2260,7 +2650,7 @@ export default function App({ clock }: AppProps = {}) {
                 <Upload size={13} /> Restore from Backup
               </button>
               <div style={{ fontSize: 11, color: "#64748B", marginTop: 6 }}>
-                Restoring replaces the current prototype data on this device with the decrypted backup.
+                Restoring replaces the current data on this device with the decrypted backup.
               </div>
             </div>
 
@@ -2310,6 +2700,644 @@ export default function App({ clock }: AppProps = {}) {
     );
   };
 
+  // -----------------------------------------------------------------------
+  // Pass 3 production screens: Investors, IPO terms, bank blocks, allotments
+  // -----------------------------------------------------------------------
+  const maskPanInput = (pan: string): string => {
+    const p = pan.trim().toUpperCase();
+    if (/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(p)) return "XXXXX" + p.slice(5, 9) + "X";
+    if (p.length >= 4) return "XXXXX" + p.slice(-4) + "X";
+    return "XXXXXXXXXX";
+  };
+  const maskTail = (value: string, prefix: string): string => {
+    const v = value.replace(/[^A-Za-z0-9]/g, "");
+    return v.length >= 4 ? prefix + v.slice(-4) : prefix + "XXXX";
+  };
+  const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const openInvestorForm = (id: string | null) => {
+    setInvestorFormError(null);
+    if (!id) {
+      setInvestorForm({
+        id: null,
+        fullName: "",
+        entityType: "individual",
+        pan: "",
+        demats: [{ id: newId("DM"), broker: "", demat: "", maskedDemat: "" }],
+        banks: [{ id: newId("BK"), bankName: "", account: "", maskedAccount: "" }],
+        shareholderIpos: [],
+        employeeIpos: [],
+        policyholderIpos: [],
+      });
+      return;
+    }
+    const inv = engine.investors.get(id);
+    if (!inv) return;
+    setInvestorForm({
+      id,
+      fullName: inv.fullName,
+      entityType: inv.entityType,
+      pan: "",
+      demats: inv.demats.map((d) => ({ id: d.id, broker: d.broker, demat: "", maskedDemat: d.maskedDemat })),
+      banks: inv.banks.map((b) => ({ id: b.id, bankName: b.bankName, account: "", maskedAccount: b.maskedAccount })),
+      shareholderIpos: [...(inv.eligibleShareholderIpos ?? [])],
+      employeeIpos: [...(inv.eligibleEmployeeIpos ?? [])],
+      policyholderIpos: [...(inv.eligiblePolicyholderIpos ?? [])],
+    });
+  };
+
+  const saveInvestorForm = async () => {
+    if (!investorForm) return;
+    const name = investorForm.fullName.trim();
+    if (!name) {
+      setInvestorFormError("Enter the full investor / entity name.");
+      return;
+    }
+    if (investorForm.demats.length === 0 || investorForm.banks.length === 0) {
+      setInvestorFormError("Add at least one Demat account and one bank account.");
+      return;
+    }
+    const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
+    const pan = investorForm.pan.trim().toUpperCase();
+    let maskedPan = existing?.maskedPan ?? "XXXXXXXXXX";
+    let panHash = existing?.panHash ?? "";
+    if (pan) {
+      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+        setInvestorFormError("PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).");
+        return;
+      }
+      maskedPan = maskPanInput(pan);
+      panHash = "pan-" + (await sha256Hex(pan));
+    } else if (!existing) {
+      // No identifier entered: distinct placeholder identity, never shared across investors.
+      panHash = "no-pan-" + newId("INV");
+    }
+    const demats = investorForm.demats.map((d, i) => ({
+      id: d.id,
+      broker: d.broker.trim() || "Primary Broker",
+      maskedDemat: d.demat.trim() ? maskTail(d.demat, "DP-XXXX") : d.maskedDemat || "DP-XXXXXXXX",
+      isPrimary: i === 0,
+    }));
+    const banks = investorForm.banks.map((b) => ({
+      id: b.id,
+      bankName: b.bankName.trim() || "Primary Bank",
+      maskedAccount: b.account.trim() ? maskTail(b.account, "XXXX") : b.maskedAccount || "XXXXXXXX",
+      asbaSupported: true,
+      upiSupported: true,
+    }));
+    const id = existing?.id ?? newId("INV");
+    engine.addInvestor({
+      id,
+      fullName: name,
+      entityType: investorForm.entityType,
+      maskedPan,
+      panHash,
+      demats,
+      banks,
+      defaultDematId: demats[0]!.id,
+      defaultBankId: banks[0]!.id,
+      eligibleShareholderIpos: investorForm.shareholderIpos,
+      eligibleEmployeeIpos: investorForm.employeeIpos,
+      eligiblePolicyholderIpos: investorForm.policyholderIpos,
+    });
+    setInvestorForm(null);
+    commitLocalMutation();
+    notify(existing ? `Updated ${name}` : `Added ${name}`);
+  };
+
+  const openIpoForm = (id: string | null) => {
+    setIpoFormError(null);
+    const today = todayDateStr();
+    if (!id) {
+      setIpoForm({
+        id: null,
+        name: "",
+        board: "mainboard",
+        openDate: today,
+        closeDate: today,
+        allotmentDate: today,
+        unlockLocal: today + "T18:00",
+        listingDate: today,
+        lowerRs: "",
+        upperRs: "",
+        lotSize: "",
+        finalRs: "",
+        registrar: "",
+        shareholder: false,
+        employee: false,
+        policyholder: false,
+        employeeDiscRs: "0",
+        shareholderDiscRs: "0",
+        policyholderDiscRs: "0",
+      });
+      return;
+    }
+    const ipo = engine.ipos.get(id);
+    if (!ipo) return;
+    setIpoForm({
+      id,
+      name: ipo.name,
+      board: ipo.board,
+      openDate: ipo.openDate,
+      closeDate: ipo.closeDate,
+      allotmentDate: ipo.allotmentDate,
+      unlockLocal: ipo.asbaUnlockDatetime.slice(0, 16),
+      listingDate: ipo.listingDate,
+      lowerRs: String(ipo.lowerBandPaisa / 100),
+      upperRs: String(ipo.upperBandPaisa / 100),
+      lotSize: String(ipo.lotSize),
+      finalRs: String((ipo.finalIssuePricePaisa ?? ipo.upperBandPaisa) / 100),
+      registrar: ipo.registrar,
+      shareholder: ipo.quotas.shareholder.enabled,
+      employee: ipo.quotas.employee.enabled,
+      policyholder: ipo.quotas.policyholder.enabled,
+      employeeDiscRs: String(ipo.quotas.employee.discountPerSharePaisa / 100),
+      shareholderDiscRs: String(ipo.quotas.shareholder.discountPerSharePaisa / 100),
+      policyholderDiscRs: String(ipo.quotas.policyholder.discountPerSharePaisa / 100),
+    });
+  };
+
+  const saveIpoForm = () => {
+    if (!ipoForm) return;
+    const name = ipoForm.name.trim();
+    const upper = parseRupeeInputToPaisa(ipoForm.upperRs);
+    const lower = parseRupeeInputToPaisa(ipoForm.lowerRs || ipoForm.upperRs);
+    const lot = Math.floor(Number(ipoForm.lotSize));
+    if (!name || !upper || upper <= 0 || !lower || lower <= 0 || !Number.isSafeInteger(lot) || lot <= 0) {
+      setIpoFormError("Enter IPO name, price band and a positive lot size.");
+      return;
+    }
+    const dates = [ipoForm.openDate, ipoForm.closeDate, ipoForm.allotmentDate, ipoForm.listingDate];
+    if (dates.some((d) => !/^\d{4}-\d{2}-\d{2}$/.test(d)) || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(ipoForm.unlockLocal)) {
+      setIpoFormError("Enter all timeline dates.");
+      return;
+    }
+    const disc = (v: string) => parseRupeeInputToPaisa(v || "0") ?? 0;
+    const unlock = ipoForm.unlockLocal.length === 16 ? ipoForm.unlockLocal + ":00+05:30" : ipoForm.unlockLocal;
+    try {
+      if (!ipoForm.id) {
+        engine.addIpo({
+          id: newId("IPO"),
+          name,
+          board: ipoForm.board,
+          status: ipoForm.closeDate < todayDateStr() ? "closed" : "open",
+          openDate: ipoForm.openDate,
+          closeDate: ipoForm.closeDate,
+          allotmentDate: ipoForm.allotmentDate,
+          asbaUnlockDatetime: unlock,
+          listingDate: ipoForm.listingDate,
+          timelineSource: "Entered manually",
+          timelineVerifiedAt: nowIso(),
+          timelineStatus: "verified",
+          timelineTimezone: "Asia/Kolkata",
+          timelineVersion: 1,
+          lowerBandPaisa: Math.min(lower, upper),
+          upperBandPaisa: upper,
+          finalIssuePricePaisa: null,
+          lotSize: lot,
+          registrar: ipoForm.registrar.trim() || "Registrar TBA",
+          quotas: {
+            shareholder: { enabled: ipoForm.shareholder, maxAmountPaisa: LAKH_2, discountPerSharePaisa: disc(ipoForm.shareholderDiscRs), combinableWithMain: true },
+            employee: { enabled: ipoForm.employee, maxAmountPaisa: LAKH_5, discountPerSharePaisa: disc(ipoForm.employeeDiscRs), combinableWithMain: true },
+            policyholder: { enabled: ipoForm.policyholder, maxAmountPaisa: LAKH_2, discountPerSharePaisa: disc(ipoForm.policyholderDiscRs), combinableWithMain: true },
+          },
+          duplicatePolicy: { policyId: "SEBI-STD-V1", allowReservedWithMain: true, allowMultipleReserved: true },
+        });
+      } else {
+        const ipo = engine.ipos.get(ipoForm.id);
+        if (!ipo) throw new Error("IPO not found.");
+        const hasApps = [...engine.applications.values()].some((a) => a.ipoId === ipo.id);
+        ipo.name = name;
+        ipo.registrar = ipoForm.registrar.trim() || ipo.registrar;
+        ipo.openDate = ipoForm.openDate;
+        ipo.closeDate = ipoForm.closeDate;
+        ipo.listingDate = ipoForm.listingDate;
+        if (!hasApps) {
+          ipo.board = ipoForm.board;
+          ipo.lowerBandPaisa = Math.min(lower, upper);
+          ipo.upperBandPaisa = upper;
+          ipo.lotSize = lot;
+        }
+        ipo.quotas.shareholder.enabled = ipoForm.shareholder;
+        ipo.quotas.employee.enabled = ipoForm.employee;
+        ipo.quotas.policyholder.enabled = ipoForm.policyholder;
+        if (!hasApps) {
+          ipo.quotas.shareholder.discountPerSharePaisa = disc(ipoForm.shareholderDiscRs);
+          ipo.quotas.employee.discountPerSharePaisa = disc(ipoForm.employeeDiscRs);
+          ipo.quotas.policyholder.discountPerSharePaisa = disc(ipoForm.policyholderDiscRs);
+        }
+        if (ipo.allotmentDate !== ipoForm.allotmentDate || ipo.asbaUnlockDatetime !== unlock) {
+          engine.updateIpoTimeline({
+            ipoId: ipo.id,
+            newAllotmentDate: ipoForm.allotmentDate,
+            newAsbaUnlockDatetime: unlock,
+            reason: "IPO terms edited",
+            source: "User edited IPO terms",
+            changedAt: nowIso(),
+          });
+        }
+        const finalPx = parseRupeeInputToPaisa(ipoForm.finalRs);
+        if (finalPx && finalPx > 0 && finalPx !== ipo.finalIssuePricePaisa) {
+          engine.setFinalIssuePrice(ipo.id, finalPx, "Final issue price set in IPO terms");
+        }
+      }
+      if (!ipoForm.id) {
+        const created = [...engine.ipos.values()].find((i) => i.name === name);
+        const finalPx = parseRupeeInputToPaisa(ipoForm.finalRs);
+        if (created && finalPx && finalPx > 0 && finalPx !== created.upperBandPaisa) {
+          engine.setFinalIssuePrice(created.id, finalPx, "Final issue price set when IPO was added");
+        }
+      }
+      setIpoForm(null);
+      commitLocalMutation();
+      notify("IPO terms saved");
+    } catch (err) {
+      setIpoFormError(err instanceof Error ? err.message : "Could not save IPO terms.");
+    }
+  };
+
+  const applyProposedTimeline = (change: ProposedTimelineChange) => {
+    try {
+      const ipo = engine.ipos.get(change.ipoId);
+      if (!ipo) return;
+      ipo.openDate = change.proposed.openDate;
+      ipo.closeDate = change.proposed.closeDate;
+      ipo.listingDate = change.proposed.listingDate;
+      engine.updateIpoTimeline({
+        ipoId: ipo.id,
+        newAllotmentDate: change.proposed.allotmentDate,
+        newAsbaUnlockDatetime: change.proposed.asbaUnlockDatetime,
+        reason: "Applied proposed live-feed timeline",
+        source: "Live NSE feed (user confirmed)",
+        changedAt: nowIso(),
+      });
+      setProposedTimelineChanges((prev) => prev.filter((c) => c.ipoId !== change.ipoId));
+      commitLocalMutation();
+      notify(`Applied proposed timeline for ${change.ipoName}`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Could not apply timeline change");
+    }
+  };
+
+  const confirmBankBlock = (appId: string, ref: string, bankDate: string) => {
+    const app = engine.applications.get(appId);
+    if (!app) return;
+    if (!ref.trim()) throw new Error("Enter the bank reference for this block.");
+    if (!app.submitted) engine.submitApplication(appId, nowIso());
+    engine.appendCapitalEvent({
+      idempotencyKey: `block-${appId}-${ref.trim().toLowerCase()}`,
+      applicationId: appId,
+      type: "BLOCK_CONFIRMED",
+      amountPaisa: app.snapshot.appliedAmountPaisa,
+      bankTransactionDate: bankDate || todayDateStr(),
+      serverReceivedAt: nowIso(),
+      evidenceReference: ref.trim(),
+    });
+  };
+
+  const recordManualAllotment = () => {
+    if (!manualAllotAppId) return;
+    const app = engine.applications.get(manualAllotAppId);
+    if (!app) return;
+    const shares = Math.floor(Number(manualAllotShares || "0"));
+    try {
+      if (!app.submitted) engine.submitApplication(app.id, nowIso());
+      engine.recordAllotmentCheck({
+        applicationId: app.id,
+        checkedAt: nowIso(),
+        bankDate: todayDateStr(),
+        status: manualAllotStatus,
+        allottedShares: manualAllotStatus === "not_allotted" ? 0 : shares,
+        provenance: "manual_confirmed",
+        idempotencyKey: `manual-allot-${app.id}-${manualAllotStatus}-${shares}-${engine.getAllotmentHistory(app.id).length}`,
+        rawNote: "Manual allotment entry",
+      });
+      setManualAllotAppId(null);
+      commitLocalMutation();
+      notify("Allotment recorded");
+    } catch (err) {
+      setAllotmentCheckMsg(err instanceof Error ? err.message : "Could not record allotment");
+    }
+  };
+
+  const importPublishedAllotments = async (ipoId: string) => {
+    setAllotmentCheckBusy(true);
+    setAllotmentCheckMsg(null);
+    try {
+      const key = await loadDeviceResultsPrivateKey();
+      if (!key) throw new Error("This device has no results key, so the published results file cannot be decrypted. Enter results manually.");
+      const enc = await fetchEncryptedResultsFile(import.meta.env.BASE_URL);
+      const dec = await decryptPublishedResults(enc, key);
+      const ipo = engine.ipos.get(ipoId);
+      let applied = 0;
+      for (const entry of dec.results) {
+        const app = [...engine.applications.values()].find(
+          (a) =>
+            a.ipoId === ipoId &&
+            (a.snapshot.investorFullName.toLowerCase() === entry.account.toLowerCase() ||
+              a.investorId === entry.account)
+        );
+        if (!app || !ipo) continue;
+        if (entry.status === "Awaiting") continue;
+        const status: AllotmentStatus = entry.status === "Allotted" ? ((entry.shares ?? 0) < app.snapshot.sharesApplied && (entry.shares ?? 0) > 0 ? "partial" : "allotted") : "not_allotted";
+        try {
+          if (!app.submitted) engine.submitApplication(app.id, nowIso());
+          engine.recordAllotmentCheck({
+            applicationId: app.id,
+            checkedAt: entry.checkedAt || nowIso(),
+            bankDate: todayDateStr(),
+            status,
+            allottedShares: status === "not_allotted" ? 0 : entry.shares ?? 0,
+            provenance: "registrar_verified",
+            idempotencyKey: `results-file-${app.id}-${entry.status}-${entry.shares ?? 0}`,
+            rawNote: "Imported from published encrypted results",
+          });
+          applied++;
+        } catch {
+          /* keep going; individual rule failures are reported in the summary */
+        }
+      }
+      commitLocalMutation();
+      setAllotmentCheckMsg(`Imported published results for ${applied} application(s).`);
+    } catch (err) {
+      setAllotmentCheckMsg(err instanceof Error ? err.message : "Could not import published results.");
+    } finally {
+      setAllotmentCheckBusy(false);
+    }
+  };
+
+  const runLiveAllotmentCheck = async (ipoId: string) => {
+    setAllotmentCheckBusy(true);
+    setAllotmentCheckMsg(null);
+    try {
+      const ipo = engine.ipos.get(ipoId);
+      if (!ipo) return;
+      const registrar = detectWorkerRegistrar(ipo.registrar);
+      if (!registrar) throw new Error(`Registrar "${ipo.registrar}" is not supported by the live checker.`);
+      const token = await getFirebaseIdToken();
+      if (!token) throw new Error("Sign in with Google before running a live allotment check.");
+      const apps = [...engine.applications.values()].filter((a) => a.ipoId === ipoId);
+      const items = apps
+        .map((a) => ({
+          acctId: a.investorId,
+          appId: a.id,
+          pan: (ephemeralPans[a.investorId] || "").trim().toUpperCase(),
+          appliedShares: a.snapshot.sharesApplied,
+        }))
+        .filter((it) => /^[A-Z]{5}[0-9]{4}[A-Z]$/.test(it.pan));
+      if (items.length === 0) {
+        throw new Error("Enter the full PAN for at least one investor below. PANs are used only for this check and are not saved.");
+      }
+      const list = (await callAllotmentWorker(
+        "/api/ipos",
+        { registrar, ipoName: ipo.name, symbol: ipo.liveId || "" },
+        token
+      )) as WorkerIposResponse;
+      const companyId = list.matchedCompany?.id;
+      let recorded = 0;
+      for (let i = 0; i < items.length; i += 10) {
+        const chunk = items.slice(i, i + 10);
+        const res = (await callAllotmentWorker(
+          "/api/check",
+          { registrar, companyId, companyName: list.matchedCompany?.name, ipoName: ipo.name, items: chunk },
+          token
+        )) as WorkerCheckResponse;
+        for (const r of res.results) {
+          const app = engine.applications.get(r.appId || "") ?? apps.find((a) => a.investorId === r.acctId);
+          if (!app) continue;
+          if (r.status === "rate_limited" || r.status === "error") continue;
+          const status: AllotmentStatus =
+            r.status === "allotted"
+              ? r.allottedShares > 0 && r.allottedShares < app.snapshot.sharesApplied
+                ? "partial"
+                : "allotted"
+              : "not_allotted";
+          try {
+            if (!app.submitted) engine.submitApplication(app.id, nowIso());
+            engine.recordAllotmentCheck({
+              applicationId: app.id,
+              checkedAt: nowIso(),
+              bankDate: todayDateStr(),
+              status,
+              allottedShares: status === "not_allotted" ? 0 : r.allottedShares,
+              provenance: "registrar_verified",
+              idempotencyKey: `worker-${app.id}-${r.status}-${r.allottedShares}`,
+              rawNote: "Live registrar check",
+            });
+            recorded++;
+          } catch {
+            /* rule rejection: leave for manual review */
+          }
+        }
+      }
+      setEphemeralPans({});
+      commitLocalMutation();
+      setAllotmentCheckMsg(`Live check recorded ${recorded} result(s).`);
+    } catch (err) {
+      setAllotmentCheckMsg(err instanceof Error ? err.message : "Live allotment check failed.");
+    } finally {
+      setAllotmentCheckBusy(false);
+    }
+  };
+
+  const handleImportV1Cloud = async () => {
+    if (!authUser) {
+      setBackupStatus("Sign in with Google first to read legacy v1 cloud data.", true);
+      return;
+    }
+    try {
+      const res = await readV1CloudDatabase(authUser.uid, v1CloudPasscode || undefined);
+      if (res.db.accounts.length + res.db.ipos.length + res.db.apps.length === 0) {
+        setBackupStatus("No legacy v1 cloud data found for this account.", true);
+        return;
+      }
+      const migrated = migrateV1ToV2(res.db, nowIso());
+      // Preserve legacy cloud data locally without plaintext identifiers.
+      const safePreserve = JSON.stringify({
+        accounts: res.db.accounts.map((a) => ({ ...a, pan: a.pan ? "masked" : "", panFull: "", demat: a.demat ? "masked" : "" })),
+        ipos: res.db.ipos,
+        apps: res.db.apps,
+        prefs: res.db.prefs ?? [],
+      });
+      localStorage.setItem(V1_CLOUD_BACKUP_PRESERVE_KEY, safePreserve);
+      engine.restoreState(migrated.snapshot);
+      setHasV1LocalData(false);
+      setV1CloudPasscode("");
+      commitLocalMutation();
+      setBackupStatus(
+        `Imported legacy v1 cloud data: ${migrated.summary.investorsMigrated} investors, ${migrated.summary.iposMigrated} IPOs, ${migrated.summary.applicationsMigrated} apps.` +
+          (res.lockedAccounts > 0 ? ` ${res.lockedAccounts} account(s) stayed locked (enter the v1 sync passcode to decrypt identifiers).` : "") +
+          " Legacy Firestore documents were not modified."
+      );
+    } catch (err) {
+      setBackupStatus(err instanceof Error ? err.message : "Legacy cloud import failed.", true);
+    }
+  };
+
+  const renderProductionSheets = () => (
+    <>
+      {investorForm && (
+        <div className="sheet-backdrop" onClick={() => setInvestorForm(null)}>
+          <div className="sheet-panel form-stack" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-title">{investorForm.id ? "Edit investor / entity" : "Add investor / entity"}</div>
+            <label className="field-label">Full name</label>
+            <input className="search-input" value={investorForm.fullName} onChange={(e) => setInvestorForm({ ...investorForm, fullName: e.target.value })} />
+            <label className="field-label">Entity type</label>
+            <div className="pill-row">
+              {(["individual", "huf", "partnership", "trust"] as InvestorEntityType[]).map((t) => (
+                <button key={t} className={`pill ${investorForm.entityType === t ? "active" : ""}`} onClick={() => setInvestorForm({ ...investorForm, entityType: t })}>
+                  {t === "huf" ? "HUF" : t[0]!.toUpperCase() + t.slice(1)}
+                </button>
+              ))}
+            </div>
+            <label className="field-label">PAN (stored masked only{investorForm.id ? "; leave blank to keep current" : ""})</label>
+            <input className="search-input" autoCapitalize="characters" maxLength={10} value={investorForm.pan} onChange={(e) => setInvestorForm({ ...investorForm, pan: e.target.value.toUpperCase() })} placeholder="ABCDE1234F" />
+            <div className="field-label">Demat accounts</div>
+            {investorForm.demats.map((d, i) => (
+              <div key={d.id} className="form-grid-2">
+                <input className="search-input" placeholder="Broker" value={d.broker} onChange={(e) => {
+                  const demats = investorForm.demats.slice();
+                  demats[i] = { ...d, broker: e.target.value };
+                  setInvestorForm({ ...investorForm, demats });
+                }} />
+                <input className="search-input" placeholder={d.maskedDemat || "Demat / client ID"} value={d.demat} onChange={(e) => {
+                  const demats = investorForm.demats.slice();
+                  demats[i] = { ...d, demat: e.target.value };
+                  setInvestorForm({ ...investorForm, demats });
+                }} />
+              </div>
+            ))}
+            <button className="btn btn-sm" onClick={() => setInvestorForm({ ...investorForm, demats: [...investorForm.demats, { id: newId("DM"), broker: "", demat: "", maskedDemat: "" }] })}>Add Demat account</button>
+            <div className="field-label">Bank accounts</div>
+            {investorForm.banks.map((b, i) => (
+              <div key={b.id} className="form-grid-2">
+                <input className="search-input" placeholder="Bank" value={b.bankName} onChange={(e) => {
+                  const banks = investorForm.banks.slice();
+                  banks[i] = { ...b, bankName: e.target.value };
+                  setInvestorForm({ ...investorForm, banks });
+                }} />
+                <input className="search-input" placeholder={b.maskedAccount || "Account / UPI"} value={b.account} onChange={(e) => {
+                  const banks = investorForm.banks.slice();
+                  banks[i] = { ...b, account: e.target.value };
+                  setInvestorForm({ ...investorForm, banks });
+                }} />
+              </div>
+            ))}
+            <button className="btn btn-sm" onClick={() => setInvestorForm({ ...investorForm, banks: [...investorForm.banks, { id: newId("BK"), bankName: "", account: "", maskedAccount: "" }] })}>Add bank account</button>
+            {(["shareholder", "employee", "policyholder"] as const).map((q) => (
+              <div key={q}>
+                <div className="field-label">{q[0]!.toUpperCase() + q.slice(1)} eligibility</div>
+                <div className="pill-row">
+                  {ipos.map((ipo) => {
+                    const key = q === "shareholder" ? "shareholderIpos" : q === "employee" ? "employeeIpos" : "policyholderIpos";
+                    const on = investorForm[key].includes(ipo.id);
+                    return (
+                      <button key={ipo.id} className={`pill ${on ? "active" : ""}`} onClick={() => {
+                        const next = on ? investorForm[key].filter((x) => x !== ipo.id) : [...investorForm[key], ipo.id];
+                        setInvestorForm({ ...investorForm, [key]: next });
+                      }}>{ipo.name}</button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+            {investorFormError && <div className="inline-error" role="alert">{investorFormError}</div>}
+            <button className="btn btn-primary" onClick={() => void saveInvestorForm()}>Save investor</button>
+            <button className="btn" onClick={() => setInvestorForm(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+
+      {ipoForm && (
+        <div className="sheet-backdrop" onClick={() => setIpoForm(null)}>
+          <div className="sheet-panel form-stack" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-title">{ipoForm.id ? "Edit IPO terms & timeline" : "Add IPO"}</div>
+            <label className="field-label">IPO name</label>
+            <input className="search-input" value={ipoForm.name} onChange={(e) => setIpoForm({ ...ipoForm, name: e.target.value })} />
+            <div className="pill-row">
+              {(["mainboard", "sme"] as const).map((b) => (
+                <button key={b} className={`pill ${ipoForm.board === b ? "active" : ""}`} onClick={() => setIpoForm({ ...ipoForm, board: b })}>{b.toUpperCase()}</button>
+              ))}
+            </div>
+            <div className="form-grid-2">
+              <label className="field-label">Open<input type="date" className="search-input" value={ipoForm.openDate} onChange={(e) => setIpoForm({ ...ipoForm, openDate: e.target.value })} /></label>
+              <label className="field-label">Close<input type="date" className="search-input" value={ipoForm.closeDate} onChange={(e) => setIpoForm({ ...ipoForm, closeDate: e.target.value })} /></label>
+              <label className="field-label">Allotment<input type="date" className="search-input" value={ipoForm.allotmentDate} onChange={(e) => setIpoForm({ ...ipoForm, allotmentDate: e.target.value })} /></label>
+              <label className="field-label">Listing<input type="date" className="search-input" value={ipoForm.listingDate} onChange={(e) => setIpoForm({ ...ipoForm, listingDate: e.target.value })} /></label>
+            </div>
+            <label className="field-label">ASBA unlock (IST)</label>
+            <input type="datetime-local" className="search-input" value={ipoForm.unlockLocal} onChange={(e) => setIpoForm({ ...ipoForm, unlockLocal: e.target.value })} />
+            <div className="form-grid-2">
+              <label className="field-label">Lower band ₹<input className="search-input" value={ipoForm.lowerRs} onChange={(e) => setIpoForm({ ...ipoForm, lowerRs: e.target.value })} /></label>
+              <label className="field-label">Upper band ₹<input className="search-input" value={ipoForm.upperRs} onChange={(e) => setIpoForm({ ...ipoForm, upperRs: e.target.value })} /></label>
+              <label className="field-label">Lot size<input className="search-input" value={ipoForm.lotSize} onChange={(e) => setIpoForm({ ...ipoForm, lotSize: e.target.value })} /></label>
+              <label className="field-label">Final price ₹ (defaults to upper band)<input className="search-input" value={ipoForm.finalRs} onChange={(e) => setIpoForm({ ...ipoForm, finalRs: e.target.value })} /></label>
+            </div>
+            <label className="field-label">Registrar</label>
+            <input className="search-input" value={ipoForm.registrar} onChange={(e) => setIpoForm({ ...ipoForm, registrar: e.target.value })} />
+            <div className="field-label">Reserved quotas</div>
+            {(["shareholder", "employee", "policyholder"] as const).map((q) => (
+              <label key={q} className="check-line">
+                <input type="checkbox" checked={ipoForm[q]} onChange={(e) => setIpoForm({ ...ipoForm, [q]: e.target.checked })} />
+                {q[0]!.toUpperCase() + q.slice(1)}
+                <input className="search-input" style={{ maxWidth: 110 }} value={q === "employee" ? ipoForm.employeeDiscRs : q === "shareholder" ? ipoForm.shareholderDiscRs : ipoForm.policyholderDiscRs} onChange={(e) => setIpoForm({ ...ipoForm, [q === "employee" ? "employeeDiscRs" : q === "shareholder" ? "shareholderDiscRs" : "policyholderDiscRs"]: e.target.value })} placeholder="Discount ₹" />
+              </label>
+            ))}
+            {ipoFormError && <div className="inline-error" role="alert">{ipoFormError}</div>}
+            <button className="btn btn-primary" onClick={saveIpoForm}>Save IPO terms</button>
+            <button className="btn" onClick={() => setIpoForm(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+
+      {blockAppId && (() => {
+        const app = engine.applications.get(blockAppId);
+        if (!app) return null;
+        return (
+          <div className="sheet-backdrop" onClick={() => setBlockAppId(null)}>
+            <div className="sheet-panel form-stack" onClick={(e) => e.stopPropagation()}>
+              <div className="sheet-title">Confirm bank block</div>
+              <div style={{ fontSize: 13, color: "#475569" }}>{app.snapshot.investorFullName} · {app.snapshot.ipoName} · {formatINR(app.snapshot.appliedAmountPaisa)}</div>
+              <label className="field-label">Bank reference</label>
+              <input className="search-input" value={blockRef} onChange={(e) => setBlockRef(e.target.value)} placeholder="Bank SMS / mandate reference" />
+              <label className="field-label">Bank date</label>
+              <input type="date" className="search-input" value={blockDate} onChange={(e) => setBlockDate(e.target.value)} />
+              {blockError && <div className="inline-error" role="alert">{blockError}</div>}
+              <button className="btn btn-primary" onClick={() => {
+                try {
+                  confirmBankBlock(app.id, blockRef, blockDate);
+                  setBlockAppId(null);
+                  commitLocalMutation();
+                  notify("Bank block confirmed");
+                } catch (err) {
+                  setBlockError(err instanceof Error ? err.message : "Could not confirm bank block");
+                }
+              }}>Save BLOCK_CONFIRMED</button>
+              <button className="btn" onClick={() => setBlockAppId(null)}>Cancel</button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {manualAllotAppId && (
+        <div className="sheet-backdrop" onClick={() => setManualAllotAppId(null)}>
+          <div className="sheet-panel form-stack" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-title">Manual allotment entry</div>
+            <div className="pill-row">
+              {(["allotted", "partial", "not_allotted"] as AllotmentStatus[]).map((st) => (
+                <button key={st} className={`pill ${manualAllotStatus === st ? "active" : ""}`} onClick={() => setManualAllotStatus(st)}>{formatAllotmentLabel(st)}</button>
+              ))}
+            </div>
+            <label className="field-label">Allotted shares</label>
+            <input className="search-input" value={manualAllotShares} onChange={(e) => setManualAllotShares(e.target.value)} />
+            <button className="btn btn-primary" onClick={recordManualAllotment}>Save allotment</button>
+            <button className="btn" onClick={() => setManualAllotAppId(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -2354,7 +3382,7 @@ export default function App({ clock }: AppProps = {}) {
               <button
                 className="btn btn-sm"
                 onClick={() => setAccountDrawerOpen(true)}
-                title="Encrypted Backup, Sync Preview & Auto-Lock"
+                title="Encrypted Backup, Cloud Sync & Auto-Lock"
               >
                 <Cloud size={14} color="#64748B" />
                 <span>Backup</span>
@@ -2370,6 +3398,41 @@ export default function App({ clock }: AppProps = {}) {
           </div>
         )}
 
+        {localRestoreNeeded && (
+          <div className="content" style={{ paddingBottom: 0 }}>
+            <div className="card form-stack">
+              <div style={{ fontSize: 14, fontWeight: 700 }}>Restore saved data on this device</div>
+              <div style={{ fontSize: 12, color: "#475569" }}>This device has an encrypted local copy. Enter the vault passphrase to load it before cloud sync decides anything.</div>
+              <input type="password" className="search-input" value={localRestorePassphrase} onChange={(e) => setLocalRestorePassphrase(e.target.value)} placeholder="Vault passphrase" />
+              {localRestoreError && <div className="inline-error" role="alert">{localRestoreError}</div>}
+              <button className="btn btn-primary" onClick={() => void handleRestoreLocalCache()}>Restore local data</button>
+            </div>
+          </div>
+        )}
+        {localPersistWarning && (
+          <div className="content" style={{ paddingBottom: 0 }}><div className="inline-error" role="alert">{localPersistWarning}</div></div>
+        )}
+        {proposedTimelineChanges.length > 0 && (
+          <div className="content" style={{ paddingBottom: 0 }}>
+            <div className="card form-stack">
+              <div style={{ fontSize: 14, fontWeight: 700 }}>Review proposed timeline changes ({proposedTimelineChanges.length})</div>
+              {proposedTimelineChanges.map((c) => (
+                <div key={c.ipoId} className="row-item">
+                  <div className="row-left">
+                    <div>
+                      <div className="investor-name">{c.ipoName}</div>
+                      <div style={{ fontSize: 12, color: "#64748B" }}>Unlock {c.current.asbaUnlockDatetime.slice(0, 16).replace("T", " ")} → {c.proposed.asbaUnlockDatetime.slice(0, 16).replace("T", " ")} IST</div>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button className="btn btn-sm btn-primary" onClick={() => applyProposedTimeline(c)}>Apply</button>
+                    <button className="btn btn-sm" onClick={() => setProposedTimelineChanges((prev) => prev.filter((x) => x.ipoId !== c.ipoId))}>Dismiss</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {activeIpoId ? renderIpoWorkspace() : renderPrimary()}
       </main>
 
@@ -2508,7 +3571,7 @@ export default function App({ clock }: AppProps = {}) {
                     });
                   }
                 }
-                refresh();
+                commitLocalMutation();
                 if (errs.length > 0) {
                   setPlanErrors(errs);
                   // Uncheck accounts that were saved so a retry only re-attempts the skipped ones.
@@ -2534,6 +3597,7 @@ export default function App({ clock }: AppProps = {}) {
       {renderExceptionSheet()}
       {renderDetailDrawer()}
       {renderAccountDrawer()}
+      {renderProductionSheets()}
 
       {toast && (
         <div

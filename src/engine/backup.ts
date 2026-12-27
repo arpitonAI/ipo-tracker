@@ -23,7 +23,6 @@ export interface EncryptedBackupEnvelope {
   salt: string; // base64, 16 bytes
   iv: string; // base64, 12 bytes
   ciphertext: string; // base64 (includes GCM auth tag)
-  fictionalDataOnly?: boolean;
   exportedAt: string;
 }
 
@@ -136,7 +135,6 @@ export async function encryptBackup(
     salt: saltB64,
     iv: ivB64,
     ciphertext: toB64(new Uint8Array(ct)),
-    fictionalDataOnly: true,
     exportedAt,
   };
 }

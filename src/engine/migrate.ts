@@ -23,6 +23,7 @@ import { CapitalLedgerEngine } from "./ledger";
 import {
   LAKH_2,
   LAKH_5,
+  LAKH_10,
   type AllotmentStatus,
   type ApplicationCategory,
   type BoardType,
@@ -103,7 +104,9 @@ function inferEntityType(name: string): InvestorEntityType {
   if (/\bhuf\b/i.test(name)) return "huf";
   if (/\btrust\b/i.test(name)) return "trust";
   if (/\b(llp|partnership)\b/i.test(name)) return "partnership";
-  if (/\b(pvt|private|ltd|limited|investments|capital|enterprises)\b/i.test(name)) {
+  // Narrow inference (Gemini P0-5): personal names containing words like "Investments" or "Capital"
+  // are NOT treated as corporates. Only explicit company suffixes imply a corporate entity.
+  if (/\b(pvt|private limited|ltd|limited|llp)\.?\s*$/i.test(name.trim()) || /\bprivate limited\b/i.test(name)) {
     return "corporate";
   }
   return "individual";
@@ -203,21 +206,26 @@ function allocateId(prefix: string, rawId: unknown, idx: number, used: Set<strin
   return candidate;
 }
 
-function mapV1Category(cat: string | undefined, board: BoardType): ApplicationCategory {
-  switch (String(cat || "").trim()) {
-    case "sHNI":
-      return "snii";
-    case "bHNI":
-      return "bnii";
-    case "Employee":
-      return "employee";
-    case "Shareholder":
-      return "shareholder";
-    case "Policyholder":
-      return "policyholder";
-    default:
-      return board === "sme" ? "sme_individual" : "retail";
+/**
+ * Case-insensitive v1 category mapping. "HNI"/"NII" (no s/b prefix) is split by amount:
+ * up to Rs 10 lakh -> snii, above -> bnii (amountPaisa optional).
+ */
+export function mapV1Category(
+  cat: string | undefined,
+  board: BoardType,
+  amountPaisa?: number
+): ApplicationCategory {
+  const c = String(cat || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (c === "shni" || c === "snii" || c === "smallhni" || c === "snii(") return "snii";
+  if (c === "bhni" || c === "bnii" || c === "bighni") return "bnii";
+  if (c === "hni" || c === "nii") {
+    return amountPaisa !== undefined && amountPaisa > LAKH_10 ? "bnii" : "snii";
   }
+  if (c === "employee" || c === "emp") return "employee";
+  if (c === "shareholder" || c === "sh") return "shareholder";
+  if (c === "policyholder") return "policyholder";
+  if (c === "sme" || c === "smeindividual" || c === "individual") return board === "sme" ? "sme_individual" : "retail";
+  return board === "sme" ? "sme_individual" : "retail";
 }
 
 function addDays(isoDate: string, days: number): string {
@@ -235,6 +243,27 @@ function rupeesToPaisa(val: unknown): number {
   const n = Number(val);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.round(n * 100);
+}
+
+
+function estimateV1AmountPaisa(rawApp: V1App, ipo: IpoRecord): number | undefined {
+  const lots = Math.floor(Number(rawApp.lots));
+  if (!Number.isSafeInteger(lots) || lots <= 0) return undefined;
+  return lots * ipo.lotSize * ipo.upperBandPaisa;
+}
+
+/**
+ * A migrated v1 application is closed history when its allotment outcome is known
+ * (Allotted / Not allotted) or its IPO had already closed and unlocked before migration day.
+ */
+export function isClosedHistoricalV1App(ipo: IpoRecord, allot: string, todayDate: string): boolean {
+  const a = String(allot || "").trim().toLowerCase();
+  // Known outcome => settled history.
+  if (a === "allotted" || a === "not allotted" || a === "notallotted") return true;
+  // Still awaiting a result => active/unsettled, keep planned exposure.
+  if (a === "" || a === "awaiting") return false;
+  if (ipo.status === "closed" || ipo.status === "post_unlock") return true;
+  return ipo.closeDate < todayDate;
 }
 
 /**
@@ -282,7 +311,12 @@ export function migrateV1ToV2(
 
     // Honest mask; on collisions the real mask is kept (never replaced by synthetic last-4 digits).
     const maskedPan = maskPanSafely(raw);
-    const pureHash = computeMigratedPanHash(raw);
+    // Blank / missing identifiers must never collide: each such account gets its own deterministic hash.
+    const identifierMissing = normalizedV1Identifier(raw) === "";
+    const pureHash = identifierMissing ? "v1-missing-pan-" + cleanId : computeMigratedPanHash(raw);
+    if (identifierMissing) {
+      warnings.push('v1 account "' + String(raw.name).trim() + '" has no PAN/identifier; assigned a distinct placeholder identity (' + cleanId + ').');
+    }
 
     const investor: InvestorAccount = {
       id: cleanId,
@@ -319,6 +353,14 @@ export function migrateV1ToV2(
     if (!acctIdMap.has(raw.id)) acctIdMap.set(raw.id, { investorId: cleanId, dematId, bankId });
   });
 
+  // Earliest v1 application date per IPO (used to infer a missing IPO open date).
+  const earliestAppDateByIpo = new Map<string, string>();
+  for (const a of db.apps) {
+    if (!a || typeof a !== "object" || !isIsoDate(a.date)) continue;
+    const prev = earliestAppDateByIpo.get(String(a.ipo));
+    if (!prev || a.date < prev) earliestAppDateByIpo.set(String(a.ipo), a.date);
+  }
+
   // 2. Migrate IPOs
   const ipoIdMap = new Map<string, string>();
   const usedIpoIds = new Set<string>();
@@ -340,7 +382,23 @@ export function migrateV1ToV2(
     const finalIssuePricePaisa =
       finalPxRaw > 0 && finalPxRaw > safeEmpDisc ? finalPxRaw : null;
 
-    const openDate = isIsoDate(raw.open) ? raw.open : todayDate;
+    // Pre-July-2025 SME IPOs (and any v1 IPO) missing raw.open must not default to today, which would
+    // apply the post-July-2025 SME rules and drop historical 1-lot applications.
+    const earliestAppDate = earliestAppDateByIpo.get(String(raw.id));
+    const openDate = isIsoDate(raw.open)
+      ? raw.open
+      : isIsoDate(raw.close)
+        ? addDays(raw.close, -2)
+        : earliestAppDate
+          ? earliestAppDate
+          : isIsoDate(raw.allotd)
+            ? addDays(raw.allotd, -4)
+            : isIsoDate(raw.listd)
+              ? addDays(raw.listd, -6)
+              : todayDate;
+    if (!isIsoDate(raw.open)) {
+      warnings.push('v1 IPO "' + String(raw.name).trim() + '" had no open date; inferred ' + openDate + ' from its other dates.');
+    }
     const closeDate = isIsoDate(raw.close) ? raw.close : addDays(openDate, 2);
     const allotmentDate = isIsoDate(raw.allotd) ? raw.allotd : addDays(closeDate, 2);
     const unlockDate = addDays(allotmentDate, 1);
@@ -394,7 +452,7 @@ export function migrateV1ToV2(
     const inv = engine.investors.get(mappedAcct.investorId);
     const ipo = engine.ipos.get(mappedIpoId);
     if (!inv || !ipo) continue;
-    const cat = mapV1Category(rawApp.cat, ipo.board);
+    const cat = mapV1Category(rawApp.cat, ipo.board, estimateV1AmountPaisa(rawApp, ipo));
     if (cat === "shareholder") {
       inv.eligibleShareholderIpos = inv.eligibleShareholderIpos ?? [];
       if (!inv.eligibleShareholderIpos.includes(mappedIpoId)) inv.eligibleShareholderIpos.push(mappedIpoId);
@@ -437,7 +495,7 @@ export function migrateV1ToV2(
       warnings.push("Skipped v1 application " + (rawApp.id || idx) + ": invalid lots.");
       return;
     }
-    const category = mapV1Category(rawApp.cat, ipo.board);
+    const category = mapV1Category(rawApp.cat, ipo.board, estimateV1AmountPaisa(rawApp, ipo));
     const appDate = isIsoDate(rawApp.date) ? rawApp.date : ipo.openDate;
     const baseTs = appDate + "T10:00:00+05:30";
     const v2AppId = allocateId("APP-V1-", rawApp.id || idx, idx, usedAppIds);
@@ -501,6 +559,8 @@ export function migrateV1ToV2(
           serverReceivedAt: appDate + "T11:00:00+05:30",
           note: "Migrated from v1 (UPI mandate rejected)",
         });
+      } else if (isClosedHistoricalV1App(ipo, allot, todayDate)) {
+        // Closed historical IPOs are kept as application records only; they must not inflate live Planned.
       } else {
         // Honest migration state: v1 stored no bank transaction reference, so no BLOCK_CONFIRMED.
         // Pending, Accepted and any other mandate become planned exposure only (Rs 0 confirmed blocked).

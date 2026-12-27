@@ -53,7 +53,7 @@ async function getFirebaseKey(kid) {
   if (now < jwksCache.expiresAt && jwksCache.keys.has(kid)) {
     return jwksCache.keys.get(kid);
   }
-  const resp = await fetch(JWKS_URL);
+  const resp = await fetchWithTimeout(JWKS_URL);
   if (!resp.ok) throw new Error("Failed to fetch Firebase JWKS");
   const cc = resp.headers.get("Cache-Control") || "";
   const m = cc.match(/max-age=(\d+)/i);
@@ -225,9 +225,40 @@ function xmlTag(block, tag) {
   return m ? decodeEntities(m[1]) : "";
 }
 
+// Decimal-safe share parsing: "150.00" -> 150 (never strip "." which would turn it into 15000).
+export function parseShareCount(v) {
+  if (v === null || v === undefined) return 0;
+  if (typeof v === "number") return Number.isFinite(v) && v >= 0 ? Math.round(v) : 0;
+  const cleaned = String(v).trim().replace(/,/g, "").replace(/[^0-9.\-]/g, "");
+  if (!cleaned || cleaned === "-" || cleaned === ".") return 0;
+  const n = Number(cleaned);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.round(n);
+}
+
 function toInt(v) {
-  const n = parseInt(String(v ?? "").replace(/[^0-9-]/g, ""), 10);
-  return Number.isFinite(n) && n >= 0 ? n : 0;
+  return parseShareCount(v);
+}
+
+const PAN_REDACT = /[A-Z]{5}\d{4}[A-Z]/gi;
+export function redactSensitive(text) {
+  return String(text ?? "").replace(PAN_REDACT, "[REDACTED-PAN]");
+}
+
+const UPSTREAM_TIMEOUT_MS = 18000;
+async function fetchWithTimeout(url, init = {}, timeoutMs = UPSTREAM_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (e) {
+    if (e && (e.name === "AbortError" || e.name === "TimeoutError")) {
+      throw new Error("Upstream request timed out after " + timeoutMs + "ms");
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function pickRecord(records, expectedApplied) {
@@ -255,7 +286,7 @@ function classifyRecord(rec, allRecords) {
 
 // ---- Adapter 1: MUFG Intime (Link Intime) ----
 async function mufgList() {
-  const resp = await fetch("https://in.mpms.mufg.com/Initial_Offer/IPO.aspx/GetDetails", {
+  const resp = await fetchWithTimeout("https://in.mpms.mufg.com/Initial_Offer/IPO.aspx/GetDetails", {
     method: "POST",
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -278,7 +309,7 @@ async function mufgList() {
 }
 
 async function mufgCheck(companyId, pan, expectedApplied) {
-  const resp = await fetch("https://in.mpms.mufg.com/Initial_Offer/IPO.aspx/SearchOnPan", {
+  const resp = await fetchWithTimeout("https://in.mpms.mufg.com/Initial_Offer/IPO.aspx/SearchOnPan", {
     method: "POST",
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -309,7 +340,7 @@ async function mufgCheck(companyId, pan, expectedApplied) {
 
 // ---- Adapter 2: KFin Technologies (KFintech) ----
 async function kfintechList() {
-  const htmlResp = await fetch("https://ipostatus.kfintech.com/", {
+  const htmlResp = await fetchWithTimeout("https://ipostatus.kfintech.com/", {
     headers: { "User-Agent": BROWSER_UA },
   });
   if (!htmlResp.ok) throw new Error(`KFintech page HTTP ${htmlResp.status}`);
@@ -317,7 +348,7 @@ async function kfintechList() {
   const sm = html.match(/<script[^>]+src=["']([^"']*static\/js\/main\.[^"']+\.js)["']/i);
   if (!sm) throw new Error("KFintech main bundle not found");
   const jsUrl = new URL(sm[1], "https://ipostatus.kfintech.com/").toString();
-  const jsResp = await fetch(jsUrl, { headers: { "User-Agent": BROWSER_UA } });
+  const jsResp = await fetchWithTimeout(jsUrl, { headers: { "User-Agent": BROWSER_UA } });
   if (!jsResp.ok) throw new Error(`KFintech bundle HTTP ${jsResp.status}`);
   const js = await jsResp.text();
 
@@ -330,7 +361,7 @@ async function kfintechList() {
 }
 
 async function kfintechCheck(companyId, pan, expectedApplied) {
-  const resp = await fetch("https://0uz601ms56.execute-api.ap-south-1.amazonaws.com/prod/api/query?type=pan", {
+  const resp = await fetchWithTimeout("https://0uz601ms56.execute-api.ap-south-1.amazonaws.com/prod/api/query?type=pan", {
     method: "GET",
     headers: {
       "reqparam": pan,
@@ -385,7 +416,7 @@ async function kfintechCheck(companyId, pan, expectedApplied) {
 
 // ---- Adapter 3: Bigshare Services ----
 async function bigshareList() {
-  const resp = await fetch("https://ipo.bigshareonline.com/IPO_Status.html", {
+  const resp = await fetchWithTimeout("https://ipo.bigshareonline.com/IPO_Status.html", {
     headers: {
       "User-Agent": BROWSER_UA,
       "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -408,7 +439,7 @@ async function bigshareList() {
 }
 
 async function bigshareCheck(companyId, pan, expectedApplied) {
-  const resp = await fetch("https://ipo.bigshareonline.com/Data.aspx/FetchIpodetails", {
+  const resp = await fetchWithTimeout("https://ipo.bigshareonline.com/Data.aspx/FetchIpodetails", {
     method: "POST",
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -442,13 +473,13 @@ async function bigshareCheck(companyId, pan, expectedApplied) {
 
   const st = String(comp.Status || "").toUpperCase();
   if (st === "RATELIMIT" || st === "WARMING") {
-    return { status: "rate_limited", shares: 0, error: comp.Message || st };
+    return { status: "rate_limited", shares: 0, error: redactSensitive(comp.Message || st) };
   }
   if (st === "NOTFOUND") {
     return { status: "not_found", shares: 0, appliedShares: 0, records: [] };
   }
   if (st && st !== "OK") {
-    return { status: "error", shares: 0, error: comp.Message || st };
+    return { status: "error", shares: 0, error: redactSensitive(comp.Message || st) };
   }
 
   let records = [];
@@ -532,17 +563,17 @@ export default {
       return jsonResp(request, env, { error: "Unsupported registrar. Use mufg, kfintech, or bigshare." }, 400);
     }
 
-    if (url.pathname === "/api/ipos") {
+    if (url.pathname === "/api/ipos" || url.pathname === "/ipos") {
       try {
         const availableCompanies = await getCompanies(registrar, !!body.refresh);
         const matchedCompany = matchCompany(availableCompanies, body.ipoName, body.symbol);
         return jsonResp(request, env, { registrar, matchedCompany, availableCompanies });
       } catch (e) {
-        return jsonResp(request, env, { error: e?.message || "Failed to fetch registrar IPO list" }, 502);
+        return jsonResp(request, env, { error: redactSensitive(e?.message || "Failed to fetch registrar IPO list") }, 502);
       }
     }
 
-    if (url.pathname === "/api/check") {
+    if (url.pathname === "/api/check" || url.pathname === "/check") {
       const items = Array.isArray(body.items) ? body.items : [];
       if (items.length > 10) {
         return jsonResp(request, env, { error: "Max 10 items per batch" }, 400);
@@ -570,7 +601,7 @@ export default {
           }
           companyId = matchedCompany.id;
         } catch (e) {
-          return jsonResp(request, env, { error: e?.message || "Failed to fetch registrar IPO list" }, 502);
+          return jsonResp(request, env, { error: redactSensitive(e?.message || "Failed to fetch registrar IPO list") }, 502);
         }
       }
 
@@ -586,7 +617,7 @@ export default {
           const res = await adapter.check(companyId, pan, expectedApplied);
           return { acctId, ...(appId ? { appId } : {}), ...res };
         } catch (e) {
-          return { acctId, ...(appId ? { appId } : {}), status: "error", shares: 0, error: e?.message || "Lookup failed" };
+          return { acctId, ...(appId ? { appId } : {}), status: "error", shares: 0, error: redactSensitive(e?.message || "Lookup failed") };
         }
       };
 

@@ -26,23 +26,62 @@ export interface DecryptedAllotmentEntry {
   checkedAt?: string;
 }
 
-export interface WorkerCheckRequest {
+export type WorkerRoute = "/api/ipos" | "/api/check";
+
+/** Request body for POST /api/ipos (live Worker contract, identical to the v1 checker.js client). */
+export interface WorkerIposRequest {
   registrar: SupportedRegistrar;
   ipoName: string;
-  ipoCode?: string;
-  pans: string[]; // Passed ephemerally in-memory only when user triggers live check; never logged or stored
+  symbol?: string;
+  refresh?: boolean;
 }
+
+/** One lookup item for POST /api/check. PAN is passed ephemerally in memory only; never logged or stored. */
+export interface WorkerCheckRequestItem {
+  acctId: string;
+  appId?: string;
+  pan: string;
+  appliedShares: number;
+}
+
+/** Request body for POST /api/check (live Worker contract). */
+export interface WorkerCheckRequest {
+  registrar: SupportedRegistrar;
+  companyId?: string;
+  companyName?: string;
+  ipoName?: string;
+  symbol?: string;
+  items: WorkerCheckRequestItem[];
+}
+
+export type WorkerResultStatus = "allotted" | "not_allotted" | "not_found" | "error" | "rate_limited";
 
 export interface WorkerCheckItem {
-  panMasked?: string;
-  status: "allotted" | "not_allotted" | "not_found" | "error";
+  acctId: string;
+  appId?: string;
+  status: WorkerResultStatus;
+  /** Allotted shares as reported by the Worker (field name "shares" in the live contract). */
   allottedShares: number;
-  message?: string;
+  appliedShares: number;
+  error?: string;
 }
 
-export interface WorkerIpoItem {
-  code?: string;
+export interface WorkerCompany {
+  id: string;
   name: string;
+}
+
+export interface WorkerIposResponse {
+  registrar: string;
+  matchedCompany: WorkerCompany | null;
+  availableCompanies: WorkerCompany[];
+}
+
+export interface WorkerCheckResponse {
+  registrar: string;
+  matchedCompany: WorkerCompany | null;
+  availableCompanies: WorkerCompany[];
+  results: WorkerCheckItem[];
 }
 
 export interface WorkerCallOptions {
@@ -52,7 +91,7 @@ export interface WorkerCallOptions {
 
 const RSA_PARAMS = { name: "RSA-OAEP", hash: "SHA-256" } as const;
 const ALLOWED_DECRYPTED_STATUSES = new Set(["Allotted", "Not allotted", "Awaiting"]);
-const ALLOWED_WORKER_STATUSES = new Set(["allotted", "not_allotted", "not_found", "error"]);
+const ALLOWED_WORKER_STATUSES = new Set(["allotted", "not_allotted", "not_found", "error", "rate_limited"]);
 const PAN_PATTERN = /[A-Z]{5}[0-9]{4}[A-Z]/gi;
 
 export function redactPanFromText(text: string): string {
@@ -229,74 +268,93 @@ export async function fetchEncryptedResultsFile(
   return (await resp.json()) as EncryptedAllotmentResultsFile;
 }
 
-export function validateWorkerResponse(path: "/ipos" | "/check", data: unknown): unknown {
-  if (!data || typeof data !== "object") {
+function parseCompany(raw: unknown): WorkerCompany | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.id === undefined || obj.id === null || typeof obj.name !== "string") return null;
+  return { id: String(obj.id), name: obj.name.trim() };
+}
+
+function parseCompanyList(raw: unknown): WorkerCompany[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map(parseCompany).filter((c): c is WorkerCompany => c !== null);
+}
+
+function nonNegInt(v: unknown): number | null {
+  if (v === undefined || v === null || v === "") return 0;
+  const n = typeof v === "number" ? v : Number(String(v).replace(/,/g, ""));
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(n);
+}
+
+/**
+ * Validates the live Worker responses:
+ * - /api/ipos  -> { registrar, matchedCompany, availableCompanies: [{ id, name }] }
+ * - /api/check -> { registrar, matchedCompany, availableCompanies, results: [{ acctId, appId?, status, shares, appliedShares, error? }] }
+ */
+export function validateWorkerResponse(path: WorkerRoute | "/ipos" | "/check", data: unknown): WorkerIposResponse | WorkerCheckResponse {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error(`Worker ${path} returned invalid non-object payload.`);
   }
-  if (path === "/ipos") {
-    const list = Array.isArray(data) ? data : (data as { ipos?: unknown }).ipos;
-    if (!Array.isArray(list)) {
-      throw new Error("Worker /ipos response must be an array or contain an ipos array.");
+  const route: WorkerRoute = path === "/ipos" || path === "/api/ipos" ? "/api/ipos" : "/api/check";
+  const obj = data as Record<string, unknown>;
+  const base = {
+    registrar: typeof obj.registrar === "string" ? obj.registrar : "",
+    matchedCompany: parseCompany(obj.matchedCompany),
+    availableCompanies: parseCompanyList(obj.availableCompanies),
+  };
+  if (route === "/api/ipos") {
+    if (!Array.isArray(obj.availableCompanies)) {
+      throw new Error("Worker /api/ipos response must contain an availableCompanies array.");
     }
-    const items: WorkerIpoItem[] = list.map((entry, idx) => {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-        throw new Error(`Worker /ipos entry #${idx} must be an object.`);
-      }
-      const obj = entry as Record<string, unknown>;
-      if (typeof obj.name !== "string" || obj.name.trim() === "") {
-        throw new Error(`Worker /ipos entry #${idx} has missing or invalid name.`);
-      }
-      return {
-        code: typeof obj.code === "string" ? obj.code : undefined,
-        name: obj.name.trim(),
-      };
-    });
-    return { ipos: items };
+    return base;
   }
-
-  // path === "/check"
-  const rawResults = (data as { results?: unknown }).results;
-  if (!Array.isArray(rawResults)) {
-    throw new Error("Worker /check response must contain a results array.");
+  if (!Array.isArray(obj.results)) {
+    throw new Error("Worker /api/check response must contain a results array.");
   }
-  const validatedResults: WorkerCheckItem[] = rawResults.map((entry, idx) => {
+  const results: WorkerCheckItem[] = obj.results.map((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-      throw new Error(`Worker /check result #${idx} must be an object.`);
+      throw new Error(`Worker /api/check result #${idx} must be an object.`);
     }
-    const obj = entry as Record<string, unknown>;
-    if (typeof obj.status !== "string" || !ALLOWED_WORKER_STATUSES.has(obj.status)) {
-      throw new Error(`Worker /check result #${idx} has invalid status "${String(obj.status)}".`);
+    const r = entry as Record<string, unknown>;
+    if (typeof r.status !== "string" || !ALLOWED_WORKER_STATUSES.has(r.status)) {
+      throw new Error(`Worker /api/check result #${idx} has invalid status "${String(r.status)}".`);
     }
-    const shares = obj.allottedShares === undefined ? 0 : obj.allottedShares;
-    if (typeof shares !== "number" || !Number.isSafeInteger(shares) || shares < 0) {
-      throw new Error(`Worker /check result #${idx} has invalid allottedShares.`);
+    const shares = nonNegInt(r.shares);
+    const applied = nonNegInt(r.appliedShares);
+    if (shares === null || applied === null) {
+      throw new Error(`Worker /api/check result #${idx} has an invalid share count.`);
     }
     return {
-      panMasked: typeof obj.panMasked === "string" ? redactPanFromText(obj.panMasked) : undefined,
-      status: obj.status as WorkerCheckItem["status"],
+      acctId: r.acctId === undefined || r.acctId === null ? "" : String(r.acctId),
+      appId: r.appId === undefined || r.appId === null ? undefined : String(r.appId),
+      status: r.status as WorkerResultStatus,
       allottedShares: shares,
-      message: typeof obj.message === "string" ? redactPanFromText(obj.message) : undefined,
+      appliedShares: applied,
+      error: typeof r.error === "string" ? redactPanFromText(r.error) : undefined,
     };
   });
-  return { results: validatedResults };
+  return { ...base, results };
 }
 
 export async function callAllotmentWorker(
-  path: "/ipos" | "/check",
-  payload: Record<string, unknown>,
+  path: WorkerRoute | "/ipos" | "/check",
+  payload: WorkerIposRequest | WorkerCheckRequest | Record<string, unknown>,
   firebaseIdToken: string,
   options?: WorkerCallOptions
-): Promise<unknown> {
+): Promise<WorkerIposResponse | WorkerCheckResponse> {
   if (!firebaseIdToken) {
     throw new Error("Sign in with Google before calling the private allotment checker Worker.");
   }
+  // Always use the live Worker routes (/api/ipos, /api/check); legacy short paths are normalized.
+  const route: WorkerRoute = path === "/ipos" || path === "/api/ipos" ? "/api/ipos" : "/api/check";
   const timeoutMs = options?.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
   const fetchFn = options?.fetchFn ?? fetch;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const resp = await fetchFn(ALLOTMENT_WORKER_URL + path, {
+    const resp = await fetchFn(ALLOTMENT_WORKER_URL + route, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -310,7 +368,7 @@ export async function callAllotmentWorker(
       const rawMsg = (data as { error?: string })?.error || `Worker HTTP ${resp.status}`;
       throw new Error(redactPanFromText(rawMsg));
     }
-    return validateWorkerResponse(path, data);
+    return validateWorkerResponse(route, data);
   } catch (err: unknown) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(`Allotment Worker request timed out after ${timeoutMs}ms.`);
