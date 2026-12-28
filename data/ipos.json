@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-28T02:44:20+00:00",
+ "generated": "2026-12-28T10:41:31+00:00",
  "ipos": [
   {
    "id": "OSWALCABLE",
@@ -15,11 +15,17 @@
    "issueSizeShares": 29685953.0,
    "lot": 141,
    "subscription": {
-    "total": 0.0
+    "qib": 0.17,
+    "nii": 0.36,
+    "bhni": 0.31,
+    "shni": 0.46,
+    "retail": 0.53,
+    "total": 0.39
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-28T16:06:00+05:30"
   },
   {
    "id": "SFIL",
@@ -34,11 +40,18 @@
    "issueSizeShares": 26400000.0,
    "lot": 260,
    "subscription": {
-    "total": 0.0
+    "qib": 15.54,
+    "nii": 6.83,
+    "bhni": 9.76,
+    "shni": 0.96,
+    "retail": 0.44,
+    "employee": 1.27,
+    "total": 2.44
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-28T16:06:00+05:30"
   },
   {
    "id": "TRANSLINE",
@@ -53,11 +66,17 @@
    "issueSizeShares": 11334050.0,
    "lot": 56,
    "subscription": {
-    "total": 0.0
+    "qib": 0.66,
+    "nii": 4.17,
+    "bhni": 5.74,
+    "shni": 1.01,
+    "retail": 0.58,
+    "total": 1.37
    },
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-28T16:06:00+05:30"
   },
   {
    "id": "CONCEPTIA",
@@ -72,7 +91,11 @@
    "issueSizeShares": 1865600.0,
    "lot": 1600,
    "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "open"
+   "status": "open",
+   "subscriptionUpdated": "2026-12-28T16:06:00+05:30",
+   "subscription": {
+    "total": 30.17
+   }
   },
   {
    "id": "ADD",
