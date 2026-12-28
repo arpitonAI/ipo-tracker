@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   Building2,
+  ClipboardCheck,
   CheckCircle2,
   Clock,
   Cloud,
@@ -33,11 +35,23 @@ import {
   type V1Account,
   type V1Database,
 } from "./engine/migrate";
-import { computePanHash, isValidPan, maskPan, normalizePan } from "./engine/hash";
-import { AllotmentCheckerSheet } from "./components/AllotmentCheckerSheet";
-import { applyAllotmentPreviewToEngine } from "./services/allotmentRunner";
+import { normalizePan } from "./engine/hash";
+import { AllotmentCheckerSheet, type CachedIpoAllotmentResult } from "./components/AllotmentCheckerSheet";
 import {
-  buildCloudVaultDocument,
+  applyAllotmentPreviewToEngine,
+  computeAllotmentCacheFingerprint,
+  summarizeAllotmentRows,
+} from "./services/allotmentRunner";
+import {
+  createRememberedPassphraseController,
+  hasRememberedPassphraseRecord,
+  isIdleAutoLockEnabled,
+  isRememberOnDeviceEnabled,
+  loadRememberedPassphrase,
+  setIdleAutoLockEnabled,
+  shouldRunIdleAutoLock,
+} from "./services/rememberedPassphrase";
+import {
   completeRedirectSignIn,
   SyncConflictError,
   decryptCloudVaultDocument,
@@ -60,7 +74,6 @@ import {
 import { fetchLiveIpoFeed, mergeLiveFeedIntoEngine, type ProposedTimelineChange } from "./services/ipoFeed";
 import {
   buildCleanLocalCache,
-  buildPendingPushCache,
   decryptLocalCacheSnapshot,
   getOrCreateLocalVaultKey,
   isLocalDeviceKeyPayload,
@@ -73,7 +86,7 @@ import {
   isVaultLockedForEdits,
   isCachePassphraseProtected,
   performVaultLockOrSignOut,
-  resolvePostBackupRestorePassphrase,
+
   verifyEncryptedPanPersistence,
   outboxFlushLeavesDirty,
 } from "./services/localState";
@@ -86,7 +99,16 @@ import {
 } from "./services/allotmentFeed";
 import { getFirebaseIdToken } from "./services/firebaseSync";
 import type { User } from "firebase/auth";
-import { decryptBackup, encryptBackup, MIN_PASSPHRASE_LENGTH } from "./engine/backup";
+import { encryptBackup, MIN_PASSPHRASE_LENGTH } from "./engine/backup";
+import {
+  runAppBackupRestoreFlow,
+  runAppCloudPullFlow,
+  runAppCloudPushFlow,
+  runAppLocalRestoreFlow,
+  runAppMigrateV1LocalFlow,
+  runAppSaveInvestorPanFlow,
+  runAppSetVaultPassphraseFlow,
+} from "./services/appVaultFlows";
 import {
   calculateLotAmountPaisa,
   calculateMainboardBounds,
@@ -100,8 +122,10 @@ import {
   AllotmentStatus,
   ApplicationCategory,
   InvestorEntityType,
+  IpoRecord,
   LAKH_2,
   LAKH_5,
+  Paisa,
   ReconciliationStatus,
   formatINR,
   parseRupeeInputToPaisa,
@@ -175,6 +199,43 @@ function formatIpoStatusLabel(status: string): string {
 
 export interface AppProps {
   clock?: () => string;
+}
+
+const MONTHS_SHORT_APP = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function formatCompactRupees(paisa: Paisa): string {
+  const rupees = paisa / 100;
+  const whole = Math.abs(rupees - Math.round(rupees)) < 1e-6;
+  return (
+    "₹" +
+    rupees.toLocaleString("en-IN", {
+      minimumFractionDigits: whole ? 0 : 2,
+      maximumFractionDigits: whole ? 0 : 2,
+    })
+  );
+}
+
+export function formatIpoHeaderMeta(ipo: IpoRecord): string {
+  const boardLabel = ipo.board === "sme" ? "SME" : "Mainboard";
+  const high = formatCompactRupees(ipo.upperBandPaisa);
+  const priceLabel =
+    ipo.lowerBandPaisa > 0 && ipo.lowerBandPaisa !== ipo.upperBandPaisa
+      ? `${formatCompactRupees(ipo.lowerBandPaisa)}–${high}`
+      : high;
+  return `${boardLabel} · ${priceLabel} · Lot ${ipo.lotSize}`;
+}
+
+function formatShortUnlockDatetime(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(iso.trim());
+  if (!m) return `Unlock ${iso}`;
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const hour24 = Number(m[4]);
+  const minute = m[5];
+  if (monthIdx < 0 || monthIdx > 11 || !day) return `Unlock ${iso}`;
+  const ampm = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `Unlock ${day} ${MONTHS_SHORT_APP[monthIdx]}, ${hour12}:${minute} ${ampm}`;
 }
 
 export default function App({ clock }: AppProps = {}) {
@@ -305,9 +366,37 @@ export default function App({ clock }: AppProps = {}) {
   const [activeIpoId, setActiveIpoId] = useState<string | null>(null);
   const [ipoSubTab, setIpoSubTab] = useState<IpoSubTab>("applications");
 
-  // Auto-lock after 5 minutes of inactivity
+  // Explicit 5-minute idle auto-lock preference (defaults OFF when Remember on this device is ON)
   const [locked, setLocked] = useState(false);
-  const [autoLockEnabled, setAutoLockEnabled] = useState(true);
+  const [autoLockEnabled, setAutoLockEnabled] = useState<boolean>(() => isIdleAutoLockEnabled());
+  const updateAutoLockEnabled = (next: boolean) => {
+    setAutoLockEnabled(next);
+    setIdleAutoLockEnabled(next);
+  };
+  const [rememberDevice, setRememberDevice] = useState<boolean>(() => isRememberOnDeviceEnabled());
+  const rememberDeviceRef = useRef<boolean>(rememberDevice);
+  const [hasRememberedKey, setHasRememberedKey] = useState<boolean>(() => hasRememberedPassphraseRecord());
+  const [startupUnlocking, setStartupUnlocking] = useState<boolean>(() => Boolean(loadLocalEncryptedCache()));
+  // Per-IPO in-memory allotment results cache (cleared on lock, forget, sign-out, backup/cloud restore)
+  const [allotmentCacheByIpo, setAllotmentCacheByIpo] = useState<Record<string, CachedIpoAllotmentResult>>({});
+
+  const rememberControllerRef = useRef(
+    createRememberedPassphraseController({
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      initialEnabled: rememberDeviceRef.current,
+      onPreferenceChange: (enabled) => {
+        rememberDeviceRef.current = enabled;
+        setRememberDevice(enabled);
+      },
+      onHasRecordChange: (hasRecord) => {
+        setHasRememberedKey(hasRecord);
+      },
+    })
+  );
+
+  const updateRememberDevice = (next: boolean) => {
+    void rememberControllerRef.current.setPreference(next, syncPassphraseRef.current);
+  };
 
   // Account, Live Multi-Device Sync & Encrypted Backup/Restore Drawer (top-right)
   const [accountDrawerOpen, setAccountDrawerOpen] = useState(false);
@@ -637,61 +726,50 @@ export default function App({ clock }: AppProps = {}) {
 
   // Real decrypt + validate + restore of the encrypted backup
   const handleRestoreBackup = async (raw: string) => {
-    if (!raw.trim()) {
-      setBackupStatus("Choose a backup .json file or paste its contents first.", true);
+    const res = await runAppBackupRestoreFlow({
+      raw,
+      restorePassphrase,
+      currentSyncPassphrase: syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+    });
+    if (!res.ok) {
+      setBackupStatus(res.error ?? "Restore failed.", true);
       return;
     }
-    try {
-      const snapshot = await decryptBackup(raw, restorePassphrase);
-      engine.restoreState(snapshot);
-      // Gemini Pass 3 note: a restored backup may not contain the open IPO / application,
-      // so clear the open workspace, sheets and row selections to avoid an empty view.
-      setActiveIpoId(null);
-      setSheetAppId(null);
-      setDetailAppId(null);
-      setBulkDelayError(null);
-      const reset = getPostRestoreUiReset();
-      setSelectedIds(reset.selectedIds);
-      setSelectMode(reset.selectMode);
-      setSummarySheetOpen(reset.summarySheetOpen);
-      setPlanErrors(reset.planErrors);
-      setHasUserData(true);
-      setLocalDirty(true);
-      setRestoreJsonText("");
-      setRestoreFileText("");
-      setRestoreFileName("");
-      // Pass 5 (Gemini cleanup): a valid offline backup restore resolves a passphrase-locked local
-      // vault, so clear the unlock gate and mark the startup restore done BEFORE persisting.
-      if (localRestoreNeededRef.current || localRestoreStateRef.current !== "done") {
-        setLocalRestoreNeeded(false);
-        setLocalRestoreError(null);
-        setLocalRestorePassphrase("");
-        localRestoreStateRef.current = "done";
-        setLocalRestoreTick((t) => t + 1);
-      }
-      // Gemini P0-3: when restoring an encrypted backup containing panVault (or on a fresh/locked
-      // device), promote the valid restorePassphrase into syncPassphrase BEFORE persisting so
-      // commitLocalMutation() saves under passphrase encryption instead of aborting.
-      const passPlan = resolvePostBackupRestorePassphrase({
-        currentSyncPassphrase: syncPassphraseRef.current,
-        restorePassphrase,
-        restoredHasSavedPans: engine.hasSavedPans(),
-        minLength: MIN_PASSPHRASE_LENGTH,
-      });
-      if (passPlan.shouldUpdate) {
-        setSyncPassphrase(passPlan.nextSyncPassphrase);
-        syncPassphraseRef.current = passPlan.nextSyncPassphrase;
-      }
-      setRestorePassphrase("");
-      // Gemini cleanup: a valid backup restore replaces local state, so drop any stale offline queue item.
-      clearOfflineOutbox();
-      void commitLocalMutation();
-      setBackupStatus(
-        `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
-      );
-    } catch (err) {
-      setBackupStatus(err instanceof Error ? err.message : "Restore failed.", true);
+    setActiveIpoId(null);
+    setSheetAppId(null);
+    setDetailAppId(null);
+    setBulkDelayError(null);
+    const reset = getPostRestoreUiReset();
+    setSelectedIds(reset.selectedIds);
+    setSelectMode(reset.selectMode);
+    setSummarySheetOpen(reset.summarySheetOpen);
+    setPlanErrors(reset.planErrors);
+    setHasUserData(true);
+    setLocalDirty(true);
+    setRestoreJsonText("");
+    setRestoreFileText("");
+    setRestoreFileName("");
+    if (localRestoreNeededRef.current || localRestoreStateRef.current !== "done") {
+      setLocalRestoreNeeded(false);
+      setLocalRestoreError(null);
+      setLocalRestorePassphrase("");
+      localRestoreStateRef.current = "done";
+      setLocalRestoreTick((t) => t + 1);
     }
+    if (res.updatedSyncPassphrase) {
+      setSyncPassphrase(res.updatedSyncPassphrase);
+      syncPassphraseRef.current = res.updatedSyncPassphrase;
+    }
+    setRestorePassphrase("");
+    clearOfflineOutbox();
+    void commitLocalMutation();
+    setBackupStatus(
+      `Decrypted & restored backup: ${engine.applications.size} applications, ${engine.capitalEvents.length} ledger events, ${engine.ipos.size} IPOs.`
+    );
   };
 
   // Live Firebase Auth & multi-device encrypted Firestore vault sync
@@ -763,6 +841,7 @@ export default function App({ clock }: AppProps = {}) {
                     return;
                   }
                   engine.restoreState(snap);
+                  setAllotmentCacheByIpo({});
                   updateBaseRevision(docData.revision);
                   updateDirty(false);
                   setHasUserData(true);
@@ -900,6 +979,7 @@ export default function App({ clock }: AppProps = {}) {
 
   useEffect(() => {
     // Restore the actual persisted local snapshot (not just metadata) before any cloud sync decision.
+    let cancelled = false;
     const cached = loadLocalEncryptedCache();
     if (cached) {
       updateBaseRevision(cached.baseRevision);
@@ -907,25 +987,80 @@ export default function App({ clock }: AppProps = {}) {
       const deviceKey = readLocalVaultKey();
       if (isLocalDeviceKeyPayload(cached.encryptedPayload) && deviceKey) {
         void decryptLocalCacheSnapshot(cached, deviceKey)
-          .then((snap) => {
+          .then(async (snap) => {
+            if (cancelled) return;
             engine.restoreState(snap);
             setHasUserData(true);
             localRestoreStateRef.current = "done";
+            const remembered = await loadRememberedPassphrase();
+            if (!cancelled && remembered && remembered.length >= MIN_PASSPHRASE_LENGTH) {
+              setSyncPassphrase(remembered);
+              syncPassphraseRef.current = remembered;
+              setHasRememberedKey(true);
+            }
+            setStartupUnlocking(false);
             setLocalRestoreTick((t) => t + 1);
             refresh();
           })
           .catch(() => {
+            if (cancelled) return;
             // Stays "pending": the saved vault is unresolved until the user restores it.
             setLocalRestoreNeeded(true);
+            setStartupUnlocking(false);
             setLocalRestoreError("Saved data on this device could not be decrypted automatically. Enter your vault passphrase to restore it.");
           });
       } else {
-        setLocalRestoreNeeded(true);
+        // Try silent unlock using the non-extractable WebCrypto wrapped passphrase on this device.
+        void loadRememberedPassphrase()
+          .then(async (remembered) => {
+            if (cancelled) return;
+            if (remembered && remembered.length >= MIN_PASSPHRASE_LENGTH) {
+              try {
+                const snap = await decryptLocalCacheSnapshot(cached, remembered);
+                if (cancelled) return;
+                engine.restoreState(snap);
+                setHasUserData(true);
+                setSyncPassphrase(remembered);
+                syncPassphraseRef.current = remembered;
+                setHasRememberedKey(true);
+                setLocalRestoreNeeded(false);
+                localRestoreStateRef.current = "done";
+                setStartupUnlocking(false);
+                setLocalRestoreTick((t) => t + 1);
+                refresh();
+                return;
+              } catch {
+                await rememberControllerRef.current.forget();
+                if (!cancelled) setHasRememberedKey(false);
+              }
+            }
+            if (!cancelled) {
+              setLocalRestoreNeeded(true);
+              setStartupUnlocking(false);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setLocalRestoreNeeded(true);
+              setStartupUnlocking(false);
+            }
+          });
       }
     } else {
       localRestoreStateRef.current = "done";
+      setStartupUnlocking(false);
+      void loadRememberedPassphrase().then((remembered) => {
+        if (!cancelled && remembered && remembered.length >= MIN_PASSPHRASE_LENGTH) {
+          setSyncPassphrase(remembered);
+          syncPassphraseRef.current = remembered;
+          setHasRememberedKey(true);
+        }
+      });
       setLocalRestoreTick((t) => t + 1);
     }
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
 
@@ -961,26 +1096,35 @@ export default function App({ clock }: AppProps = {}) {
       setLocalRestoreTick((t) => t + 1);
       return;
     }
-    try {
-      const snap = await decryptLocalCacheSnapshot(cached, localRestorePassphrase);
-      engine.restoreState(snap);
-      updateBaseRevision(cached.baseRevision);
-      updateDirty(cached.dirty);
-      setHasUserData(true);
-      setLocalRestoreNeeded(false);
-      setLocalRestoreError(null);
-      localRestoreStateRef.current = "done";
-      if (localRestorePassphrase.length >= MIN_PASSPHRASE_LENGTH && !syncPassphraseRef.current) {
-        setSyncPassphrase(localRestorePassphrase);
-        syncPassphraseRef.current = localRestorePassphrase;
-      }
-      setLocalRestorePassphrase("");
-      setLocalRestoreTick((t) => t + 1);
-      refresh();
-      notify(`Restored saved data from this device: ${engine.applications.size} applications, ${engine.investors.size} investors.`);
-    } catch {
-      setLocalRestoreError("Could not decrypt the saved data on this device. Check the vault passphrase.");
+    const res = await runAppLocalRestoreFlow({
+      cached,
+      passphrase: localRestorePassphrase,
+      currentSyncPassphrase: syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+    });
+    if (!res.ok) {
+      setLocalRestoreError(
+        res.error ?? "Could not decrypt the saved data on this device. Check the vault passphrase."
+      );
+      return;
     }
+    updateBaseRevision(cached.baseRevision);
+    updateDirty(cached.dirty);
+    setHasUserData(true);
+    setLocalRestoreNeeded(false);
+    setLocalRestoreError(null);
+    localRestoreStateRef.current = "done";
+    if (res.promotedSyncPassphrase) {
+      setSyncPassphrase(res.promotedSyncPassphrase);
+      syncPassphraseRef.current = res.promotedSyncPassphrase;
+    }
+    setLocalRestorePassphrase("");
+    setLocalRestoreTick((t) => t + 1);
+    refresh();
+    notify(`Restored saved data from this device: ${engine.applications.size} applications, ${engine.investors.size} investors.`);
   };
   const handleGoogleSignIn = async () => {
     try {
@@ -999,8 +1143,12 @@ export default function App({ clock }: AppProps = {}) {
    * saved PANs or a passphrase-protected local cache exist, wipes in-memory engine state and
    * engages the blocking .vault-gate so unlocking cryptographically re-decrypts from disk.
    */
-  const lockVaultAndWipeMemory = (reason: "autolock" | "signout") =>
-    performVaultLockOrSignOut(reason, {
+  const lockVaultAndWipeMemory = (reason: "autolock" | "signout", clearRemembered = false) => {
+    setAllotmentCacheByIpo({});
+    if (clearRemembered || reason === "signout") {
+      void rememberControllerRef.current.forget();
+    }
+    return performVaultLockOrSignOut(reason, {
       abortActiveRun: () => {
         if (allotmentAbortRef.current) {
           allotmentAbortRef.current.abort();
@@ -1034,11 +1182,12 @@ export default function App({ clock }: AppProps = {}) {
       },
       setAppLocked: () => setLocked(true),
     });
+  };
 
   const handleGoogleSignOut = async () => {
     try {
       await signOutFromGoogle();
-      const gated = lockVaultAndWipeMemory("signout");
+      const gated = lockVaultAndWipeMemory("signout", true);
       setSyncPassphrase("");
       syncPassphraseRef.current = "";
       setSyncStatus("signed_out");
@@ -1093,74 +1242,47 @@ export default function App({ clock }: AppProps = {}) {
       setSyncMessage("Conflict detected — resolve by choosing Keep Cloud or Keep Local.");
       return;
     }
-    try {
-      setSyncStatus("syncing");
-      const vaultDoc = await buildCloudVaultDocument({
-        snapshot: engine.exportState(),
-        passphrase: syncPassphrase,
-        revision: nextRev,
-        deviceId,
-        nowIso: nowIso(),
-      });
-      // Before the transaction succeeds the cache stays DIRTY and keeps the last cloud-confirmed baseRevision.
-      await persistChainRef.current;
-      const cacheSaved = saveLocalEncryptedCache(
-        buildPendingPushCache({
-          baseRevision: localBaseRevisionRef.current,
-          attemptedRevision: vaultDoc.revision,
-          deviceId,
-          updatedAt: vaultDoc.updatedAt,
-          encryptedPayload: vaultDoc.encryptedPayload,
-          checksumSha256: vaultDoc.checksumSha256,
-        })
+    setSyncStatus("syncing");
+    updateDirty(true);
+    const pushRes = await runAppCloudPushFlow({
+      uid: authUser.uid,
+      engine,
+      passphrase: syncPassphrase,
+      nextRevision: nextRev,
+      expectedBaseRevision,
+      currentBaseRevision: localBaseRevisionRef.current,
+      deviceId,
+      nowIso: nowIso(),
+      isOnline: typeof navigator === "undefined" ? true : navigator.onLine,
+      awaitPendingLocalPersist: () => persistChainRef.current,
+      saveLocalCacheFn: saveLocalEncryptedCache,
+      saveOfflineOutboxFn: saveOfflineOutbox,
+      pushCloudVaultFn: pushCloudVault,
+      rememberController: rememberControllerRef.current,
+    });
+    if (!pushRes.ok) {
+      setSyncStatus(pushRes.conflict ? "conflict" : "error");
+      setSyncMessage(pushRes.error ?? "Cloud sync push failed.");
+      return;
+    }
+    if (pushRes.mode === "pending_offline" && pushRes.vaultDoc) {
+      setSyncStatus("pending_offline");
+      setSyncMessage(
+        `Offline: encrypted rev ${pushRes.vaultDoc.revision} queued and will sync automatically when back online.` +
+          (pushRes.cacheSaved ? "" : " Note: the local encrypted cache could not be saved (storage full or unavailable).")
       );
-      updateDirty(true);
-      if (typeof navigator !== "undefined" && !navigator.onLine) {
-        const queued = saveOfflineOutbox({ uid: authUser.uid, vaultDoc, expectedBaseRevision, queuedAt: nowIso() });
-        if (!queued) {
-          setSyncStatus("error");
-          setSyncMessage(
-            "Offline and browser storage is full or unavailable, so this change could not be queued for sync. Export a local encrypted backup (.json) now so nothing is lost."
-          );
-          return;
-        }
-        setSyncStatus("pending_offline");
-        setSyncMessage(
-          `Offline: encrypted rev ${vaultDoc.revision} queued and will sync automatically when back online.` +
-            (cacheSaved ? "" : " Note: the local encrypted cache could not be saved (storage full or unavailable).")
-        );
-        return;
-      }
-      await pushCloudVault(authUser.uid, vaultDoc, expectedBaseRevision);
-      // Only now is the write confirmed: advance baseRevision and mark clean.
-      updateBaseRevision(vaultDoc.revision);
+      return;
+    }
+    if (pushRes.vaultDoc) {
+      updateBaseRevision(pushRes.vaultDoc.revision);
       updateDirty(false);
-      saveLocalEncryptedCache(
-        buildCleanLocalCache({
-          confirmedRevision: vaultDoc.revision,
-          deviceId,
-          updatedAt: vaultDoc.updatedAt,
-          encryptedPayload: vaultDoc.encryptedPayload,
-          checksumSha256: vaultDoc.checksumSha256,
-        })
-      );
       if (forceOverride) clearOfflineOutbox();
       setHasUserData(true);
       setSyncStatus("synced");
       setSyncMessage(
-        `Encrypted & synced to cloud (rev ${vaultDoc.revision}).` +
-          (cacheSaved ? "" : " Note: the local encrypted cache could not be saved (browser storage full or unavailable); export a backup file.")
+        `Encrypted & synced to cloud (rev ${pushRes.vaultDoc.revision}).` +
+          (pushRes.cacheSaved ? "" : " Note: the local encrypted cache could not be saved (browser storage full or unavailable); export a backup file.")
       );
-    } catch (err) {
-      if (err instanceof SyncConflictError) {
-        setSyncStatus("conflict");
-        setSyncMessage(
-          `Sync conflict: this device expected cloud rev ${err.expectedBaseRevision}, but the cloud is at rev ${err.actualCloudRevision}. Nothing was overwritten. Choose Keep Cloud, Keep Local, or Export Backup First.`
-        );
-        return;
-      }
-      setSyncStatus("error");
-      setSyncMessage(err instanceof Error ? err.message : "Cloud sync push failed.");
     }
   };
 
@@ -1174,97 +1296,93 @@ export default function App({ clock }: AppProps = {}) {
       setSyncMessage(`Enter your vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) to decrypt cloud data.`);
       return;
     }
-    try {
-      setSyncStatus("syncing");
-      const snap = await decryptCloudVaultDocument(cloudVaultDoc, syncPassphrase);
-      engine.restoreState(snap);
-      const reset = getPostRestoreUiReset();
-      setActiveIpoId(reset.activeIpoId);
-      setSheetAppId(reset.sheetAppId);
-      setDetailAppId(reset.detailAppId);
-      setBulkDelayError(reset.bulkDelayError);
-      setSelectedIds(reset.selectedIds);
-      setSelectMode(reset.selectMode);
-      setSummarySheetOpen(reset.summarySheetOpen);
-      setPlanErrors(reset.planErrors);
-      updateBaseRevision(cloudVaultDoc.revision);
-      updateDirty(false);
-      setHasUserData(true);
-      clearOfflineOutbox();
-      localRestoreStateRef.current = "done";
-      setLocalRestoreNeeded(false);
-      await persistCleanCache(
-        cloudVaultDoc.revision,
-        cloudVaultDoc.encryptedPayload,
-        cloudVaultDoc.checksumSha256,
-        cloudVaultDoc.updatedAt
-      );
-      setSyncStatus("synced");
-      setSyncMessage(`Pulled & decrypted cloud vault (rev ${cloudVaultDoc.revision}).`);
-      refresh();
-    } catch (err) {
+    setSyncStatus("syncing");
+    const pullRes = await runAppCloudPullFlow({
+      cloudVaultDoc,
+      passphrase: syncPassphrase,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+      persistCleanCacheFn: persistCleanCache,
+    });
+    if (!pullRes.ok) {
       setSyncStatus("locked_needs_passphrase");
-      setSyncMessage(err instanceof Error ? err.message : "Decryption failed — check passphrase.");
+      setSyncMessage(pullRes.error ?? "Decryption failed — check passphrase.");
+      return;
     }
+    const reset = getPostRestoreUiReset();
+    setActiveIpoId(reset.activeIpoId);
+    setSheetAppId(reset.sheetAppId);
+    setDetailAppId(reset.detailAppId);
+    setBulkDelayError(reset.bulkDelayError);
+    setSelectedIds(reset.selectedIds);
+    setSelectMode(reset.selectMode);
+    setSummarySheetOpen(reset.summarySheetOpen);
+    setPlanErrors(reset.planErrors);
+    updateBaseRevision(cloudVaultDoc.revision);
+    updateDirty(false);
+    setHasUserData(true);
+    clearOfflineOutbox();
+    localRestoreStateRef.current = "done";
+    setLocalRestoreNeeded(false);
+    setSyncStatus("synced");
+    setSyncMessage(`Pulled & decrypted cloud vault (rev ${cloudVaultDoc.revision}).`);
+    refresh();
   };
 
   const handleMigrateV1Local = () => {
     if (guardVaultLockedForEdits()) return;
-    try {
-      const raw = localStorage.getItem(V1_LOCALSTORAGE_KEY);
-      if (!raw) {
-        setBackupStatus("No v1 data found in this browser.", true);
-        return;
-      }
-      const parsed = JSON.parse(raw);
-      const res = migrateV1ToV2(parsed, nowIso());
-      // Non-destructive: preserve untouched v1 snapshot before switching!
-      // Pass 4 (Gemini P1-3): if the preservation copy cannot be written, abort before migrating.
-      try {
-        localStorage.setItem(V1_BACKUP_PRESERVE_KEY, res.rawV1Preserved);
-      } catch {
-        setBackupStatus(
-          "Migration stopped: the original v1 backup could not be preserved on this device (browser storage full or unavailable). Nothing was changed. Export your v1 data manually, free some storage, and try again.",
-          true
-        );
-        return;
-      }
-      engine.restoreState(res.snapshot);
-      const recoveredEntries = Object.entries(res.recoveredPans);
-      let pansSavedNow = 0;
-      if (recoveredEntries.length > 0 && syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
-        for (const [invId, p] of recoveredEntries) {
-          engine.setInvestorPan(invId, p);
-          pansSavedNow++;
+    const raw = localStorage.getItem(V1_LOCALSTORAGE_KEY);
+    const mig = runAppMigrateV1LocalFlow({
+      rawV1: raw,
+      nowIso: nowIso(),
+      currentSyncPassphrase: syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      preserveRawV1: (preserved) => {
+        try {
+          localStorage.setItem(V1_BACKUP_PRESERVE_KEY, preserved);
+        } catch {
+          throw new Error(
+            "Migration stopped: the original v1 backup could not be preserved on this device (browser storage full or unavailable). Nothing was changed. Export your v1 data manually, free some storage, and try again."
+          );
         }
-      } else if (recoveredEntries.length > 0) {
-        setPendingV1Pans(res.recoveredPans);
-      }
-      const reset = getPostRestoreUiReset();
-      setActiveIpoId(reset.activeIpoId);
-      setSheetAppId(reset.sheetAppId);
-      setDetailAppId(reset.detailAppId);
-      setBulkDelayError(reset.bulkDelayError);
-      setSelectedIds(reset.selectedIds);
-      setSelectMode(reset.selectMode);
-      setSummarySheetOpen(reset.summarySheetOpen);
-      setPlanErrors(reset.planErrors);
-      setHasUserData(true);
-      setLocalDirty(true);
-      setHasV1LocalData(false);
-      commitLocalMutation();
-      const panNote =
-        pansSavedNow > 0
-          ? ` Saved ${pansSavedNow} PAN(s) encrypted in vault (${res.panSummary.missing} missing, ${res.panSummary.invalid} invalid).`
-          : recoveredEntries.length > 0
-          ? ` ${recoveredEntries.length} PAN(s) ready — set a vault passphrase and tap "Recover saved PANs from v1" to store them encrypted.`
-          : "";
-      setBackupStatus(
-        `Migrated v1 -> v2: ${res.summary.investorsMigrated} investors, ${res.summary.iposMigrated} IPOs, ${res.summary.applicationsMigrated} apps.${panNote} Original v1 backup preserved safely.`
-      );
-    } catch (err) {
-      setBackupStatus(err instanceof Error ? err.message : "v1 migration failed.", true);
+      },
+      onClearAllotmentCache: () => setAllotmentCacheByIpo({}),
+    });
+    if (!mig.ok || !mig.migrationResult) {
+      setBackupStatus(mig.error ?? "v1 migration failed.", true);
+      return;
     }
+    if (mig.pendingV1Pans) {
+      setPendingV1Pans(mig.pendingV1Pans);
+    }
+    const res = mig.migrationResult;
+    const pansSavedNow = mig.pansSavedNow ?? 0;
+    const recoveredCount = Object.keys(res.recoveredPans).length;
+    const reset = getPostRestoreUiReset();
+    setActiveIpoId(reset.activeIpoId);
+    setSheetAppId(reset.sheetAppId);
+    setDetailAppId(reset.detailAppId);
+    setBulkDelayError(reset.bulkDelayError);
+    setSelectedIds(reset.selectedIds);
+    setSelectMode(reset.selectMode);
+    setSummarySheetOpen(reset.summarySheetOpen);
+    setPlanErrors(reset.planErrors);
+    setHasUserData(true);
+    setLocalDirty(true);
+    setHasV1LocalData(false);
+    commitLocalMutation();
+    const panNote =
+      pansSavedNow > 0
+        ? ` Saved ${pansSavedNow} PAN(s) encrypted in vault (${res.panSummary.missing} missing, ${res.panSummary.invalid} invalid).`
+        : recoveredCount > 0
+        ? ` ${recoveredCount} PAN(s) ready — set a vault passphrase and tap "Recover saved PANs from v1" to store them encrypted.`
+        : "";
+    setBackupStatus(
+      `Migrated v1 -> v2: ${res.summary.investorsMigrated} investors, ${res.summary.iposMigrated} IPOs, ${res.summary.applicationsMigrated} apps.${panNote} Original v1 backup preserved safely.`
+    );
   };
 
   const handleLoadSampleData = () => {
@@ -1272,13 +1390,22 @@ export default function App({ clock }: AppProps = {}) {
     const demo = createSeededEngine();
     demo.syncTimelineEstimates(nowIso());
     engine.restoreState(demo.exportState());
+    setAllotmentCacheByIpo({});
     setHasUserData(true);
     commitLocalMutation();
     setBackupStatus("Loaded fictional sample workspace for exploration.");
   };
 
   useEffect(() => {
-    if (!autoLockEnabled || locked) return;
+    if (
+      !shouldRunIdleAutoLock({
+        autoLockEnabled,
+        locked,
+        rememberedActive: rememberDevice && hasRememberedKey,
+      })
+    ) {
+      return;
+    }
     const KEY = "ipo-tracker-v2-last-activity";
     const mark = () => {
       const now = Date.now();
@@ -1316,7 +1443,21 @@ export default function App({ clock }: AppProps = {}) {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(timer);
     };
-  }, [autoLockEnabled, locked]);
+  }, [autoLockEnabled, locked, rememberDevice, hasRememberedKey]);
+
+  if (startupUnlocking && !localRestoreNeeded) {
+    return (
+      <div className="vault-unlock-splash" role="status" aria-live="polite" style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}>
+        <div className="card" style={{ maxWidth: 340, width: "100%", textAlign: "center", padding: 28 }}>
+          <Lock size={28} color="#0F766E" style={{ marginBottom: 10 }} />
+          <div style={{ fontSize: 16, fontWeight: 700, color: "#0F172A" }}>Unlocking…</div>
+          <div style={{ fontSize: 12, color: "#64748B", marginTop: 4 }}>
+            Decrypting your saved vault on this device
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (locked) {
     return (
@@ -1371,6 +1512,15 @@ export default function App({ clock }: AppProps = {}) {
               }}
               placeholder="Vault passphrase"
             />
+            <label className="check-line" style={{ fontSize: 13, color: "#334155", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => updateRememberDevice(e.target.checked)}
+                style={{ width: 16, height: 16, accentColor: "#0D9488" }}
+              />
+              Remember on this device
+            </label>
             {localRestoreError && <div className="inline-error" role="alert">{localRestoreError}</div>}
             <button className="btn btn-primary" onClick={() => void handleRestoreLocalCache()}>
               <Unlock size={15} /> Unlock &amp; restore saved data
@@ -1556,7 +1706,7 @@ export default function App({ clock }: AppProps = {}) {
                 {activeIpo.name}
               </div>
               <div className="top-bar-sub" style={{ fontSize: 11, color: "#64748B" }}>
-                {activeIpo.board.toUpperCase()} · {profile.id} · Upper {formatINR(activeIpo.upperBandPaisa)} · Lot {activeIpo.lotSize}
+                {formatIpoHeaderMeta(activeIpo)}
               </div>
             </div>
           </div>
@@ -1581,13 +1731,68 @@ export default function App({ clock }: AppProps = {}) {
         </div>
 
         <div className="content">
-          <button
-            className="btn btn-primary check-allotment-cta"
-            onClick={() => setCheckerIpoId(activeIpo.id)}
-          >
-            <Search size={16} />
-            Check Allotment{engine.getSavedPanCount() > 0 ? ` (${engine.getSavedPanCount()} saved PANs)` : ""}
-          </button>
+          {(() => {
+            const rawCachedCheck = allotmentCacheByIpo[activeIpo.id];
+            const activeFingerprint = computeAllotmentCacheFingerprint({
+              ipo: activeIpo,
+              investors: [...engine.investors.values()],
+              applications: allApps,
+              panVault: engine.panVault,
+            });
+            const cachedCheck =
+              rawCachedCheck && rawCachedCheck.fingerprint === activeFingerprint
+                ? rawCachedCheck
+                : null;
+            const savedPanCount = engine.getSavedPanCount();
+            let subtitle = "Check allotment status for your PANs";
+            if (cachedCheck && cachedCheck.previewRows.length > 0) {
+              const c = summarizeAllotmentRows(cachedCheck.previewRows);
+              const parts: string[] = [`${c.allotted} allotted`, `${c.notAllotted} not allotted`];
+              if (c.verification > 0) parts.push(`${c.verification} verify`);
+              if (c.error > 0) parts.push(`${c.error} failed`);
+              if (c.didNotApply > 0) parts.push(`${c.didNotApply} not applied`);
+              subtitle = parts.join(", ");
+            } else {
+              const ipoAppsForCard = allApps.filter((a) => a.ipoId === activeIpo.id);
+              let allottedN = 0;
+              let notAllottedN = 0;
+              let verifyN = 0;
+              const appliedInvIds = new Set<string>();
+              for (const a of ipoAppsForCard) {
+                appliedInvIds.add(a.investorId);
+                if (a.allotmentStatus === "allotted" || a.allotmentStatus === "partial") allottedN++;
+                else if (a.allotmentStatus === "not_allotted") notAllottedN++;
+                else if (a.allotmentStatus === "verification_required") verifyN++;
+              }
+              const totalKnown = allottedN + notAllottedN + verifyN;
+              if (totalKnown > 0) {
+                const parts: string[] = [`${allottedN} allotted`, `${notAllottedN} not allotted`];
+                const poolCount = savedPanCount > 0 ? savedPanCount : engine.investors.size;
+                const notAppliedN = Math.max(0, poolCount - appliedInvIds.size);
+                if (verifyN > 0) parts.push(`${verifyN} verify`);
+                if (notAppliedN > 0) parts.push(`${notAppliedN} not applied`);
+                subtitle = parts.join(", ");
+              } else if (savedPanCount > 0) {
+                subtitle = `Check all ${savedPanCount} saved PANs in one tap`;
+              }
+            }
+            return (
+              <button
+                type="button"
+                className="allotment-action-card check-allotment-cta"
+                onClick={() => setCheckerIpoId(activeIpo.id)}
+              >
+                <span className="allotment-action-icon" aria-hidden="true">
+                  <ClipboardCheck size={19} color="#0F766E" />
+                </span>
+                <span className="allotment-action-text">
+                  <span className="allotment-action-title">Allotment</span>
+                  <span className="allotment-action-sub">{subtitle}</span>
+                </span>
+                <ArrowRight size={17} color="#64748B" className="allotment-action-arrow" aria-hidden="true" />
+              </button>
+            );
+          })()}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
             <div className="segmented">
               {(["applications", "allotments", "capital"] as IpoSubTab[]).map((t) => (
@@ -1607,7 +1812,7 @@ export default function App({ clock }: AppProps = {}) {
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
               <span className="badge badge-slate">
-                Unlock: {activeIpo.asbaUnlockDatetime.slice(0, 16).replace("T", " ")} IST
+                {formatShortUnlockDatetime(activeIpo.asbaUnlockDatetime)}
               </span>
               <span className={`badge ${activeIpo.timelineStatus === "verified" ? "badge-green" : "badge-amber"}`}>
                 Timeline {activeIpo.timelineStatus}
@@ -3031,25 +3236,58 @@ export default function App({ clock }: AppProps = {}) {
           </div>
 
           {/* 3. Security & Auto-Lock */}
-          <div className="card" style={{ padding: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div className="card" style={{ padding: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
               <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>5-Minute Auto-Lock</div>
-                <div style={{ fontSize: 11, color: "#64748B" }}>Locks screen after 5m inactivity</div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>Remember password on this device</div>
+                <div style={{ fontSize: 11, color: "#64748B" }}>
+                  {rememberDevice && hasRememberedKey
+                    ? "Active — unlocks automatically without nagging"
+                    : "Unlocks automatically on this device when saved"}
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => updateRememberDevice(e.target.checked)}
+                style={{ width: 18, height: 18, accentColor: "#0D9488" }}
+              />
+            </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>5-Minute Idle Auto-Lock</div>
+                <div style={{ fontSize: 11, color: "#64748B" }}>
+                  {autoLockEnabled
+                    ? "Locks vault after 5m of inactivity"
+                    : "Off (manual lock always available below)"}
+                </div>
               </div>
               <input
                 type="checkbox"
                 checked={autoLockEnabled}
-                onChange={(e) => setAutoLockEnabled(e.target.checked)}
+                onChange={(e) => updateAutoLockEnabled(e.target.checked)}
                 style={{ width: 18, height: 18, accentColor: "#0D9488" }}
               />
             </div>
+            {hasRememberedKey && (
+              <button
+                className="btn btn-sm"
+                style={{ width: "100%" }}
+                onClick={() => {
+                  setAccountDrawerOpen(false);
+                  lockVaultAndWipeMemory("autolock", true);
+                  notify("Forgotten remembered password on this device");
+                }}
+              >
+                Forget remembered password on this device
+              </button>
+            )}
             <button
               className="btn btn-sm"
-              style={{ width: "100%", marginTop: 10 }}
+              style={{ width: "100%" }}
               onClick={() => {
                 setAccountDrawerOpen(false);
-                lockVaultAndWipeMemory("autolock");
+                lockVaultAndWipeMemory("autolock", true);
               }}
             >
               <Lock size={13} /> Lock App Now
@@ -3113,33 +3351,6 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
-    const pan = normalizePan(investorForm.pan);
-    let maskedPan = existing?.maskedPan ?? "XXXXXXXXXX";
-    let panHash = existing?.panHash ?? "";
-    if (pan) {
-      if (!isValidPan(pan)) {
-        setInvestorFormError("PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).");
-        return;
-      }
-      // ChatGPT Q1 + Gemini Guardrail #1: saving a full PAN requires an active vault passphrase
-      if (syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH) {
-        if (investorPassphraseInput.length >= MIN_PASSPHRASE_LENGTH) {
-          setSyncPassphrase(investorPassphraseInput);
-          syncPassphraseRef.current = investorPassphraseInput;
-          setInvestorPassphraseInput("");
-        } else {
-          setInvestorFormError(
-            `Enter a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) below to save this PAN encrypted in your vault.`
-          );
-          return;
-        }
-      }
-      maskedPan = maskPan(pan);
-      panHash = computePanHash(pan);
-    } else if (!existing) {
-      // No identifier entered: distinct placeholder identity, never shared across investors.
-      panHash = "no-pan-" + newId("INV");
-    }
     const demats = investorForm.demats.map((d, i) => ({
       id: d.id,
       broker: d.broker.trim() || "Primary Broker",
@@ -3154,26 +3365,44 @@ export default function App({ clock }: AppProps = {}) {
       upiSupported: true,
     }));
     const id = existing?.id ?? newId("INV");
-    engine.addInvestor({
-      id,
-      fullName: name,
-      entityType: investorForm.entityType,
-      maskedPan,
-      panHash,
-      demats,
-      banks,
-      defaultDematId: demats[0]!.id,
-      defaultBankId: banks[0]!.id,
-      eligibleShareholderIpos: investorForm.shareholderIpos,
-      eligibleEmployeeIpos: investorForm.employeeIpos,
-      eligiblePolicyholderIpos: investorForm.policyholderIpos,
+    const invRes = await runAppSaveInvestorPanFlow({
+      investor: {
+        id,
+        fullName: name,
+        entityType: investorForm.entityType,
+        demats,
+        banks,
+        defaultDematId: demats[0]!.id,
+        defaultBankId: banks[0]!.id,
+        eligibleShareholderIpos: investorForm.shareholderIpos,
+        eligibleEmployeeIpos: investorForm.employeeIpos,
+        eligiblePolicyholderIpos: investorForm.policyholderIpos,
+      },
+      rawPan: investorForm.pan,
+      existingInvestor: existing,
+      fallbackNoPanHash: "no-pan-" + newId("INV"),
+      currentSyncPassphrase: syncPassphraseRef.current,
+      investorPassphraseInput,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onCommitLocalMutation: () => {
+        if (
+          syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH &&
+          investorPassphraseInput.length >= MIN_PASSPHRASE_LENGTH
+        ) {
+          setSyncPassphrase(investorPassphraseInput);
+          syncPassphraseRef.current = investorPassphraseInput;
+        }
+        commitLocalMutation();
+      },
     });
-    if (pan) {
-      engine.setInvestorPan(id, pan);
+    if (!invRes.ok) {
+      setInvestorFormError(invRes.error ?? "Could not save investor.");
+      return;
     }
     setInvestorForm(null);
     setInvestorPassphraseInput("");
-    commitLocalMutation();
     notify(existing ? `Updated ${name}` : `Added ${name}`);
   };
 
@@ -3494,24 +3723,35 @@ export default function App({ clock }: AppProps = {}) {
 
   const handleSetVaultPassphrase = async (passphrase: string) => {
     if (guardVaultLockedForEdits()) return;
-    if (passphrase.length < MIN_PASSPHRASE_LENGTH) {
-      throw new Error(`Passphrase must be at least ${MIN_PASSPHRASE_LENGTH} characters.`);
-    }
-    setSyncPassphrase(passphrase);
-    syncPassphraseRef.current = passphrase;
-    // Flush any in-memory pending v1 PANs into the newly passphrase-protected vault
-    const pendingEntries = Object.entries(pendingV1Pans);
-    if (pendingEntries.length > 0) {
-      for (const [invId, p] of pendingEntries) {
-        if (engine.investors.has(invId) && isValidPan(p)) {
-          engine.setInvestorPan(invId, p);
+    const shouldRemember = rememberDeviceRef.current;
+    const res = await runAppSetVaultPassphraseFlow({
+      passphrase,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      pendingV1Pans,
+      engine,
+      rememberController: rememberControllerRef.current,
+      onSyncPassphraseReady: (p) => {
+        setSyncPassphrase(p);
+        syncPassphraseRef.current = p;
+      },
+      onCommitAndAwaitPersist: async () => {
+        if (Object.keys(pendingV1Pans).length > 0) {
+          setPendingV1Pans({});
         }
-      }
-      setPendingV1Pans({});
+        commitLocalMutation();
+        await persistChainRef.current;
+      },
+    });
+    if (!res.ok) {
+      throw new Error(res.error ?? "Could not save lock password.");
     }
-    commitLocalMutation();
-    await persistChainRef.current;
-    notify("Encrypted PAN vault enabled");
+    notify(
+      res.remembered
+        ? "Lock password saved & remembered on this device"
+        : shouldRemember
+          ? "Lock password saved (could not remember on this device — storage unavailable)"
+          : "Lock password saved"
+    );
   };
 
   const handleSaveSinglePan = async (investorId: string, pan: string) => {
@@ -3716,6 +3956,7 @@ export default function App({ clock }: AppProps = {}) {
         return;
       }
       engine.restoreState(migrated.snapshot);
+      setAllotmentCacheByIpo({});
       const cloudRecovered = Object.entries(migrated.recoveredPans);
       let cloudPansSaved = 0;
       if (cloudRecovered.length > 0 && syncPassphraseRef.current.length >= MIN_PASSPHRASE_LENGTH) {
@@ -3989,7 +4230,7 @@ export default function App({ clock }: AppProps = {}) {
         <button className="nav-btn" onClick={() => setAccountDrawerOpen(true)}>
           <Cloud size={16} color="#64748B" /> Backup &amp; Lock
         </button>
-        <button className="nav-btn" onClick={() => lockVaultAndWipeMemory("autolock")}>
+        <button className="nav-btn" onClick={() => lockVaultAndWipeMemory("autolock", true)}>
           <ShieldCheck size={16} /> Auto-lock (5m)
         </button>
       </aside>
@@ -4218,6 +4459,15 @@ export default function App({ clock }: AppProps = {}) {
           signedIn={Boolean(authUser)}
           hasPassphrase={syncPassphrase.length >= MIN_PASSPHRASE_LENGTH}
           minPassphraseLength={MIN_PASSPHRASE_LENGTH}
+          defaultRememberOnDevice={rememberDevice}
+          onChangeRememberOnDevice={updateRememberDevice}
+          cachedResult={allotmentCacheByIpo[checkerIpoId] ?? null}
+          onCacheResult={(res) =>
+            setAllotmentCacheByIpo((prev) => ({
+              ...prev,
+              [res.ipoId]: res,
+            }))
+          }
           getIdToken={async () => {
             const token = await getFirebaseIdToken();
             if (!token) throw new Error("Sign in with Google first.");
@@ -4248,7 +4498,16 @@ export default function App({ clock }: AppProps = {}) {
               commitLocalMutation();
               notify(`Applied ${res.appliedCount} verified allotment result(s)`);
             }
-            return res;
+            const updatedIpo = engine.ipos.get(checkerIpoId);
+            const nextFingerprint = updatedIpo
+              ? computeAllotmentCacheFingerprint({
+                  ipo: updatedIpo,
+                  investors: [...engine.investors.values()],
+                  applications: [...engine.applications.values()],
+                  panVault: engine.panVault,
+                })
+              : undefined;
+            return { ...res, nextFingerprint };
           }}
           onLogUnappliedApplication={(ipoId, investorId) => {
             const inv = engine.investors.get(investorId);
