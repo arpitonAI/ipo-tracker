@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-29T10:17:45+00:00",
+ "generated": "2026-12-29T18:11:29+00:00",
  "ipos": [
   {
    "id": "OSWALCABLE",
@@ -16,13 +16,13 @@
    "lot": 141,
    "subscription": {
     "qib": 0.46,
-    "nii": 1.38,
-    "bhni": 1.13,
-    "shni": 1.89,
-    "retail": 1.53,
-    "total": 1.2
+    "nii": 1.74,
+    "bhni": 1.46,
+    "shni": 2.3,
+    "retail": 1.67,
+    "total": 1.35
    },
-   "subscriptionUpdated": "2026-12-29T15:45:00+05:30",
+   "subscriptionUpdated": "2026-12-29T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -40,15 +40,15 @@
    "issueSizeShares": 26400000.0,
    "lot": 260,
    "subscription": {
-    "qib": 15.74,
-    "nii": 12.55,
-    "bhni": 17.49,
-    "shni": 2.66,
-    "retail": 2.01,
-    "employee": 3.64,
-    "total": 5.2
+    "qib": 15.81,
+    "nii": 13.84,
+    "bhni": 19.22,
+    "shni": 3.08,
+    "retail": 2.21,
+    "employee": 3.81,
+    "total": 5.71
    },
-   "subscriptionUpdated": "2026-12-29T15:45:00+05:30",
+   "subscriptionUpdated": "2026-12-29T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -66,14 +66,14 @@
    "issueSizeShares": 11334050.0,
    "lot": 56,
    "subscription": {
-    "qib": 0.78,
-    "nii": 8.2,
-    "bhni": 10.38,
-    "shni": 3.85,
-    "retail": 2.04,
-    "total": 3.0
+    "qib": 0.79,
+    "nii": 9.12,
+    "bhni": 11.41,
+    "shni": 4.54,
+    "retail": 2.24,
+    "total": 3.3
    },
-   "subscriptionUpdated": "2026-12-29T15:45:00+05:30",
+   "subscriptionUpdated": "2026-12-29T17:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -93,7 +93,7 @@
    "subscription": {
     "total": 30.17
    },
-   "subscriptionUpdated": "2026-12-29T15:42:00+05:30",
+   "subscriptionUpdated": "2026-12-29T17:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "open"
   },
