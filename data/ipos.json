@@ -1,101 +1,26 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-30T17:39:49+00:00",
+ "generated": "2026-12-30T18:53:02+00:00",
  "ipos": [
   {
-   "id": "OSWALCABLE",
-   "symbol": "OSWALCABLE",
-   "series": "EQ",
-   "name": "Oswal Cables Limited",
-   "type": "Mainboard",
-   "open": "2026-12-28",
-   "close": "2026-12-30",
-   "priceLow": 100.0,
-   "priceHigh": 106.0,
-   "issueSizeShares": 29685953.0,
-   "lot": 141,
-   "subscription": {
-    "qib": 1.44,
-    "nii": 14.01,
-    "bhni": 14.3,
-    "shni": 13.44,
-    "retail": 4.89,
-    "total": 5.89
-   },
-   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "SFIL",
-   "symbol": "SFIL",
-   "series": "EQ",
-   "name": "Shriram Food Industry Limited",
-   "type": "Mainboard",
-   "open": "2026-12-28",
-   "close": "2026-12-30",
-   "priceLow": 52.0,
-   "priceHigh": 57.0,
-   "issueSizeShares": 26400000.0,
-   "lot": 260,
-   "subscription": {
-    "qib": 23.03,
-    "nii": 24.68,
-    "bhni": 29.97,
-    "shni": 14.1,
-    "retail": 7.34,
-    "employee": 9.24,
-    "total": 12.51
-   },
-   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "MUFG Intime India Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "TRANSLINE",
-   "symbol": "TRANSLINE",
-   "series": "EQ",
-   "name": "Transline Technologies Limited",
-   "type": "Mainboard",
-   "open": "2026-12-28",
-   "close": "2026-12-30",
-   "priceLow": 252.0,
-   "priceHigh": 265.0,
-   "issueSizeShares": 11334050.0,
-   "lot": 56,
-   "subscription": {
-    "qib": 1.64,
-    "nii": 36.42,
-    "bhni": 42.58,
-    "shni": 24.12,
-    "retail": 7.86,
-    "total": 12.2
-   },
-   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
-   "retailMax": "Rs. 2,00,000",
-   "registrar": "Bigshare Services Private Limited",
-   "status": "open"
-  },
-  {
-   "id": "CONCEPTIA",
-   "symbol": "CONCEPTIA",
+   "id": "DASRA",
+   "symbol": "DASRA",
    "series": "SME",
-   "name": "Conceptia Technologies Limited",
+   "name": "Dasra Healthcare Limited",
    "type": "SME",
-   "open": "2026-12-28",
-   "close": "2026-12-30",
-   "priceLow": 77.0,
-   "priceHigh": 81.0,
-   "issueSizeShares": 1865600.0,
-   "lot": 1600,
+   "open": "2026-12-15",
+   "close": "2026-12-17",
+   "listing": "2026-12-22",
+   "priceLow": 184.0,
+   "priceHigh": 194.0,
+   "issuePrice": 194.0,
+   "lot": 600,
    "subscription": {
-    "total": 30.17
+    "total": 0.3
    },
-   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
-   "registrar": "Integrated Registry Management Services Private Limited",
-   "status": "open"
+   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
+   "registrar": "Bigshare Services Private Limited",
+   "status": "closed"
   },
   {
    "id": "ADD",
@@ -115,26 +40,6 @@
    },
    "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
    "registrar": "Cameo Corporate Services Limited",
-   "status": "closed"
-  },
-  {
-   "id": "DASRA",
-   "symbol": "DASRA",
-   "series": "SME",
-   "name": "Dasra Healthcare Limited",
-   "type": "SME",
-   "open": "2026-12-15",
-   "close": "2026-12-17",
-   "listing": "2026-12-22",
-   "priceLow": 184.0,
-   "priceHigh": 194.0,
-   "issuePrice": 194.0,
-   "lot": 600,
-   "subscription": {
-    "total": 0.3
-   },
-   "subscriptionUpdated": "2026-12-17T19:00:00+05:30",
-   "registrar": "Bigshare Services Private Limited",
    "status": "closed"
   },
   {
@@ -175,6 +80,26 @@
    },
    "subscriptionUpdated": "2026-12-23T19:00:00+05:30",
    "registrar": "Skyline Financial Services Private Limited ",
+   "status": "closed"
+  },
+  {
+   "id": "CONCEPTIA",
+   "symbol": "CONCEPTIA",
+   "series": "SME",
+   "name": "Conceptia Technologies Limited",
+   "type": "SME",
+   "open": "2026-12-28",
+   "close": "2026-12-30",
+   "listing": null,
+   "priceLow": 77.0,
+   "priceHigh": 81.0,
+   "issuePrice": null,
+   "lot": 1600,
+   "subscription": {
+    "total": 30.17
+   },
+   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
+   "registrar": "Integrated Registry Management Services Private Limited",
    "status": "closed"
   }
  ]
