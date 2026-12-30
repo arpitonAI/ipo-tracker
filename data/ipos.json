@@ -1,6 +1,6 @@
 {
  "source": "NSE India public IPO pages (nseindia.com)",
- "generated": "2026-12-30T10:09:09+00:00",
+ "generated": "2026-12-30T17:39:49+00:00",
  "ipos": [
   {
    "id": "OSWALCABLE",
@@ -15,14 +15,14 @@
    "issueSizeShares": 29685953.0,
    "lot": 141,
    "subscription": {
-    "qib": 1.38,
-    "nii": 13.25,
-    "bhni": 13.81,
-    "shni": 12.13,
-    "retail": 4.23,
-    "total": 5.38
+    "qib": 1.44,
+    "nii": 14.01,
+    "bhni": 14.3,
+    "shni": 13.44,
+    "retail": 4.89,
+    "total": 5.89
    },
-   "subscriptionUpdated": "2026-12-30T15:36:00+05:30",
+   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -40,15 +40,15 @@
    "issueSizeShares": 26400000.0,
    "lot": 260,
    "subscription": {
-    "qib": 19.63,
-    "nii": 24.24,
-    "bhni": 29.66,
-    "shni": 13.39,
-    "retail": 6.37,
-    "employee": 8.58,
-    "total": 11.67
+    "qib": 23.03,
+    "nii": 24.68,
+    "bhni": 29.97,
+    "shni": 14.1,
+    "retail": 7.34,
+    "employee": 9.24,
+    "total": 12.51
    },
-   "subscriptionUpdated": "2026-12-30T15:36:00+05:30",
+   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "MUFG Intime India Private Limited",
    "status": "open"
@@ -66,14 +66,14 @@
    "issueSizeShares": 11334050.0,
    "lot": 56,
    "subscription": {
-    "qib": 1.52,
-    "nii": 35.14,
-    "bhni": 41.51,
-    "shni": 22.4,
-    "retail": 6.58,
-    "total": 11.25
+    "qib": 1.64,
+    "nii": 36.42,
+    "bhni": 42.58,
+    "shni": 24.12,
+    "retail": 7.86,
+    "total": 12.2
    },
-   "subscriptionUpdated": "2026-12-30T15:36:00+05:30",
+   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
    "retailMax": "Rs. 2,00,000",
    "registrar": "Bigshare Services Private Limited",
    "status": "open"
@@ -93,7 +93,7 @@
    "subscription": {
     "total": 30.17
    },
-   "subscriptionUpdated": "2026-12-30T15:36:00+05:30",
+   "subscriptionUpdated": "2026-12-30T19:00:00+05:30",
    "registrar": "Integrated Registry Management Services Private Limited",
    "status": "open"
   },
