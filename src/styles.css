@@ -917,3 +917,26 @@ body {
   background: #FEF2F2;
   color: #B91C1C;
 }
+
+/* Blank-row fixes: per-row remove control for Demat / bank rows in the investor form */
+.account-row { display: flex; gap: 8px; align-items: flex-start; }
+.account-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; flex: 1 1 auto; min-width: 0; }
+.account-fields .search-input { min-width: 0; width: 100%; }
+.row-remove {
+  flex: 0 0 auto;
+  width: 42px;
+  min-height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #FECACA;
+  border-radius: 10px;
+  background: #FEF2F2;
+  color: #B91C1C;
+  cursor: pointer;
+}
+@media (max-width: 420px) {
+  .account-fields { grid-template-columns: 1fr; }
+}
+/* Chip rows in forms wrap so every option is visible on a 360px phone (no hidden sideways scroll) */
+.pill-row.pill-row-wrap { flex-wrap: wrap; overflow-x: visible; }

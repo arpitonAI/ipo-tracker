@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Trash2,
   Database,
   Unlock,
   Upload,
@@ -35,7 +36,18 @@ import {
   type V1Account,
   type V1Database,
 } from "./engine/migrate";
-import { normalizePan } from "./engine/hash";
+import { normalizePan, computePanHash } from "./engine/hash";
+import {
+  dematCountForDisplay,
+  isBlankBankFormRow,
+  isBlankDematFormRow,
+  meaningfulBanks,
+  meaningfulDemats,
+  normaliseBankFormRows,
+  normaliseDematFormRows,
+  referencedAccountIds,
+  DEFAULT_BANK_LABEL,
+} from "./engine/investorRows";
 import { AllotmentCheckerSheet, type CachedIpoAllotmentResult } from "./components/AllotmentCheckerSheet";
 import {
   applyAllotmentPreviewToEngine,
@@ -1613,7 +1625,7 @@ export default function App({ clock }: AppProps = {}) {
       const matchesSearch =
         !search.trim() ||
         inv.fullName.toLowerCase().includes(search.toLowerCase()) ||
-        inv.banks[0].bankName.toLowerCase().includes(search.toLowerCase());
+        (inv.banks[0]?.bankName ?? "").toLowerCase().includes(search.toLowerCase());
       const isSel = selectedIds.has(inv.id);
       const matchesPill = filterPill === "all" || (filterPill === "selected" ? isSel : !isSel);
       return matchesSearch && matchesPill;
@@ -1933,7 +1945,7 @@ export default function App({ clock }: AppProps = {}) {
                         <div style={{ minWidth: 0 }}>
                           <div className="investor-name">{inv.fullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {inv.banks[0].bankName} · {inv.demats[0].broker} · {inv.maskedPan}
+                            {meaningfulBanks(inv)[0]?.bankName ?? "No bank saved"} · {dematCountForDisplay(inv) > 0 ? meaningfulDemats(inv)[0]?.broker : "No Demat saved"} · {inv.maskedPan}
                           </div>
                           {existingApps.length > 0 && (
                             <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 5 }}>
@@ -2429,7 +2441,7 @@ export default function App({ clock }: AppProps = {}) {
         (inv) =>
           !search.trim() ||
           inv.fullName.toLowerCase().includes(search.toLowerCase()) ||
-          inv.banks[0].bankName.toLowerCase().includes(search.toLowerCase())
+          (inv.banks[0]?.bankName ?? "").toLowerCase().includes(search.toLowerCase())
       );
       return (
         <div className="content">
@@ -2450,15 +2462,17 @@ export default function App({ clock }: AppProps = {}) {
                   <div>
                     <div className="investor-name">{inv.fullName}</div>
                     <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                      {inv.entityType.toUpperCase()} · {revealIds ? inv.maskedPan : "PAN masked"} · {inv.banks[0]?.bankName}{" "}
+                      {inv.entityType.toUpperCase()} · {revealIds ? inv.maskedPan : "PAN masked"} · {meaningfulBanks(inv).some((b) => b.bankName !== DEFAULT_BANK_LABEL || b.maskedAccount !== "XXXXXXXX") ? meaningfulBanks(inv)[0]?.bankName : "No bank saved"}{" "}
                       <span style={{ whiteSpace: "nowrap" }}>({revealIds ? inv.banks[0]?.maskedAccount : "••••"})</span>
                     </div>
                     <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
-                      {inv.demats.map((d) => `${d.broker} ${revealIds ? d.maskedDemat : "DP-••••"}`).join(" · ")}
+                      {dematCountForDisplay(inv) > 0
+                        ? meaningfulDemats(inv).map((d) => `${d.broker} ${revealIds ? d.maskedDemat : "DP-••••"}`).join(" · ")
+                        : "No Demat saved"}
                     </div>
                   </div>
                 </div>
-                <span className="badge badge-slate">{inv.demats.length} Demat</span>
+                <span className="badge badge-slate">{dematCountForDisplay(inv)} Demat</span>
               </div>
             ))}
           </div>
@@ -3301,10 +3315,6 @@ export default function App({ clock }: AppProps = {}) {
   // -----------------------------------------------------------------------
   // Pass 3 production screens: Investors, IPO terms, bank blocks, allotments
   // -----------------------------------------------------------------------
-  const maskTail = (value: string, prefix: string): string => {
-    const v = value.replace(/[^A-Za-z0-9]/g, "");
-    return v.length >= 4 ? prefix + v.slice(-4) : prefix + "XXXX";
-  };
   const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
   const openInvestorForm = (id: string | null) => {
@@ -3330,8 +3340,14 @@ export default function App({ clock }: AppProps = {}) {
       fullName: inv.fullName,
       entityType: inv.entityType,
       pan: "",
-      demats: inv.demats.map((d) => ({ id: d.id, broker: d.broker, demat: "", maskedDemat: d.maskedDemat })),
-      banks: inv.banks.map((b) => ({ id: b.id, bankName: b.bankName, account: "", maskedAccount: b.maskedAccount })),
+      demats: inv.demats.map((d) => {
+        const row = { id: d.id, broker: d.broker, demat: "", maskedDemat: d.maskedDemat };
+        return isBlankDematFormRow(row) ? { ...row, broker: "", maskedDemat: "" } : row;
+      }),
+      banks: inv.banks.map((b) => {
+        const row = { id: b.id, bankName: b.bankName, account: "", maskedAccount: b.maskedAccount };
+        return isBlankBankFormRow(row) ? { ...row, bankName: "", maskedAccount: "" } : row;
+      }),
       shareholderIpos: [...(inv.eligibleShareholderIpos ?? [])],
       employeeIpos: [...(inv.eligibleEmployeeIpos ?? [])],
       policyholderIpos: [...(inv.eligiblePolicyholderIpos ?? [])],
@@ -3346,24 +3362,43 @@ export default function App({ clock }: AppProps = {}) {
       setInvestorFormError("Enter the full investor / entity name.");
       return;
     }
-    if (investorForm.demats.length === 0 || investorForm.banks.length === 0) {
-      setInvestorFormError("Add at least one Demat account and one bank account.");
+    const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
+    // Blank-row fix: rows added by mistake and left empty are dropped here, duplicates are rejected,
+    // and a Demat / bank still used by this investor's applications cannot be removed.
+    const dematRes = normaliseDematFormRows(investorForm.demats);
+    if (!dematRes.ok) {
+      setInvestorFormError(dematRes.error);
       return;
     }
-    const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
-    const demats = investorForm.demats.map((d, i) => ({
-      id: d.id,
-      broker: d.broker.trim() || "Primary Broker",
-      maskedDemat: d.demat.trim() ? maskTail(d.demat, "DP-XXXX") : d.maskedDemat || "DP-XXXXXXXX",
-      isPrimary: i === 0,
-    }));
-    const banks = investorForm.banks.map((b) => ({
-      id: b.id,
-      bankName: b.bankName.trim() || "Primary Bank",
-      maskedAccount: b.account.trim() ? maskTail(b.account, "XXXX") : b.maskedAccount || "XXXXXXXX",
-      asbaSupported: true,
-      upiSupported: true,
-    }));
+    const bankRes = normaliseBankFormRows(investorForm.banks);
+    if (!bankRes.ok) {
+      setInvestorFormError(bankRes.error);
+      return;
+    }
+    const demats = dematRes.rows;
+    const banks = bankRes.rows;
+    if (existing) {
+      const refs = referencedAccountIds(existing.id, engine.applications.values());
+      const missingDemat = existing.demats.find((d) => refs.demats.has(d.id) && !demats.some((x) => x.id === d.id));
+      if (missingDemat) {
+        setInvestorFormError(`The Demat account "${missingDemat.broker}" is used by this investor's applications, so it cannot be removed.`);
+        return;
+      }
+      const missingBank = existing.banks.find((b) => refs.banks.has(b.id) && !banks.some((x) => x.id === b.id));
+      if (missingBank) {
+        setInvestorFormError(`The bank account "${missingBank.bankName}" is used by this investor's applications, so it cannot be removed.`);
+        return;
+      }
+    }
+    const typedPan = normalizePan(investorForm.pan);
+    if (typedPan.length === 10) {
+      const typedHash = computePanHash(typedPan);
+      const clash = [...engine.investors.values()].find((o) => o.id !== existing?.id && o.panHash === typedHash);
+      if (clash) {
+        setInvestorFormError(`This PAN is already saved for ${clash.fullName}. Each investor / entity should have its own PAN.`);
+        return;
+      }
+    }
     const id = existing?.id ?? newId("INV");
     const invRes = await runAppSaveInvestorPanFlow({
       investor: {
@@ -3372,8 +3407,8 @@ export default function App({ clock }: AppProps = {}) {
         entityType: investorForm.entityType,
         demats,
         banks,
-        defaultDematId: demats[0]!.id,
-        defaultBankId: banks[0]!.id,
+        defaultDematId: existing && demats.some((d) => d.id === existing.defaultDematId) ? existing.defaultDematId : demats[0]!.id,
+        defaultBankId: existing && banks.some((b) => b.id === existing.defaultBankId) ? existing.defaultBankId : banks[0]!.id,
         eligibleShareholderIpos: investorForm.shareholderIpos,
         eligibleEmployeeIpos: investorForm.employeeIpos,
         eligiblePolicyholderIpos: investorForm.policyholderIpos,
@@ -3469,6 +3504,15 @@ export default function App({ clock }: AppProps = {}) {
     const lot = Math.floor(Number(ipoForm.lotSize));
     if (!name || !upper || upper <= 0 || !lower || lower <= 0 || !Number.isSafeInteger(lot) || lot <= 0) {
       setIpoFormError("Enter IPO name, price band and a positive lot size.");
+      return;
+    }
+    // Duplicate guard: the same IPO added twice would split its applications across two records.
+    const nameKey = name.toLowerCase().replace(/\s+/g, " ");
+    const sameName = [...engine.ipos.values()].find(
+      (o) => o.id !== ipoForm.id && o.name.trim().toLowerCase().replace(/\s+/g, " ") === nameKey
+    );
+    if (sameName) {
+      setIpoFormError(`An IPO named "${sameName.name}" already exists. Open it from the IPOs tab instead of adding it again.`);
       return;
     }
     const dates = [ipoForm.openDate, ipoForm.closeDate, ipoForm.allotmentDate, ipoForm.listingDate];
@@ -4003,7 +4047,7 @@ export default function App({ clock }: AppProps = {}) {
             <label className="field-label">Full name</label>
             <input className="search-input" value={investorForm.fullName} onChange={(e) => setInvestorForm({ ...investorForm, fullName: e.target.value })} />
             <label className="field-label">Entity type</label>
-            <div className="pill-row">
+            <div className="pill-row pill-row-wrap">
               {(["individual", "huf", "partnership", "trust"] as InvestorEntityType[]).map((t) => (
                 <button key={t} className={`pill ${investorForm.entityType === t ? "active" : ""}`} onClick={() => setInvestorForm({ ...investorForm, entityType: t })}>
                   {t === "huf" ? "HUF" : t[0]!.toUpperCase() + t.slice(1)}
@@ -4054,40 +4098,91 @@ export default function App({ clock }: AppProps = {}) {
             )}
             <div className="field-label">Demat accounts</div>
             {investorForm.demats.map((d, i) => (
-              <div key={d.id} className="form-grid-2">
-                <input className="search-input" placeholder="Broker" value={d.broker} onChange={(e) => {
-                  const demats = investorForm.demats.slice();
-                  demats[i] = { ...d, broker: e.target.value };
-                  setInvestorForm({ ...investorForm, demats });
-                }} />
-                <input className="search-input" placeholder={d.maskedDemat || "Demat / client ID"} value={d.demat} onChange={(e) => {
-                  const demats = investorForm.demats.slice();
-                  demats[i] = { ...d, demat: e.target.value };
-                  setInvestorForm({ ...investorForm, demats });
-                }} />
+              <div key={d.id} className="account-row">
+                <div className="account-fields">
+                  <input className="search-input" aria-label={`Demat account ${i + 1} broker`} placeholder="Broker (optional)" value={d.broker} onChange={(e) => {
+                    const demats = investorForm.demats.slice();
+                    demats[i] = { ...d, broker: e.target.value };
+                    setInvestorForm({ ...investorForm, demats });
+                  }} />
+                  <input className="search-input" aria-label={`Demat account ${i + 1} DP / client ID`} placeholder={d.maskedDemat || "Demat / client ID"} value={d.demat} onChange={(e) => {
+                    const demats = investorForm.demats.slice();
+                    demats[i] = { ...d, demat: e.target.value };
+                    setInvestorForm({ ...investorForm, demats });
+                  }} />
+                </div>
+                <button
+                  type="button"
+                  className="row-remove"
+                  aria-label={investorForm.demats.length === 1 ? "Clear Demat account 1" : `Remove Demat account ${i + 1}`}
+                  title={investorForm.demats.length === 1 ? "Clear this Demat account" : "Remove this Demat account"}
+                  onClick={() => {
+                    if (investorForm.demats.length === 1) {
+                      // Last remaining row: clear it instead of leaving the investor with no Demat row.
+                      setInvestorForm({ ...investorForm, demats: [{ ...d, broker: "", demat: "", maskedDemat: "" }] });
+                      return;
+                    }
+                    if (investorForm.id) {
+                      const refs = referencedAccountIds(investorForm.id, engine.applications.values());
+                      if (refs.demats.has(d.id)) {
+                        setInvestorFormError(`Demat account ${i + 1} is used by this investor's applications, so it cannot be removed.`);
+                        return;
+                      }
+                    }
+                    setInvestorFormError(null);
+                    setInvestorForm({ ...investorForm, demats: investorForm.demats.filter((_, j) => j !== i) });
+                  }}
+                >
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
               </div>
             ))}
             <button className="btn btn-sm" onClick={() => setInvestorForm({ ...investorForm, demats: [...investorForm.demats, { id: newId("DM"), broker: "", demat: "", maskedDemat: "" }] })}>Add Demat account</button>
             <div className="field-label">Bank accounts</div>
             {investorForm.banks.map((b, i) => (
-              <div key={b.id} className="form-grid-2">
-                <input className="search-input" placeholder="Bank" value={b.bankName} onChange={(e) => {
-                  const banks = investorForm.banks.slice();
-                  banks[i] = { ...b, bankName: e.target.value };
-                  setInvestorForm({ ...investorForm, banks });
-                }} />
-                <input className="search-input" placeholder={b.maskedAccount || "Account / UPI"} value={b.account} onChange={(e) => {
-                  const banks = investorForm.banks.slice();
-                  banks[i] = { ...b, account: e.target.value };
-                  setInvestorForm({ ...investorForm, banks });
-                }} />
+              <div key={b.id} className="account-row">
+                <div className="account-fields">
+                  <input className="search-input" aria-label={`Bank account ${i + 1} name`} placeholder="Bank name (optional)" value={b.bankName} onChange={(e) => {
+                    const banks = investorForm.banks.slice();
+                    banks[i] = { ...b, bankName: e.target.value };
+                    setInvestorForm({ ...investorForm, banks });
+                  }} />
+                  <input className="search-input" aria-label={`Bank account ${i + 1} number`} placeholder={b.maskedAccount || "Account number (optional)"} value={b.account} onChange={(e) => {
+                    const banks = investorForm.banks.slice();
+                    banks[i] = { ...b, account: e.target.value };
+                    setInvestorForm({ ...investorForm, banks });
+                  }} />
+                </div>
+                <button
+                  type="button"
+                  className="row-remove"
+                  aria-label={investorForm.banks.length === 1 ? "Clear bank account 1" : `Remove bank account ${i + 1}`}
+                  title={investorForm.banks.length === 1 ? "Clear this bank account" : "Remove this bank account"}
+                  onClick={() => {
+                    if (investorForm.banks.length === 1) {
+                      setInvestorForm({ ...investorForm, banks: [{ ...b, bankName: "", account: "", maskedAccount: "" }] });
+                      return;
+                    }
+                    if (investorForm.id) {
+                      const refs = referencedAccountIds(investorForm.id, engine.applications.values());
+                      if (refs.banks.has(b.id)) {
+                        setInvestorFormError(`Bank account ${i + 1} is used by this investor's applications, so it cannot be removed.`);
+                        return;
+                      }
+                    }
+                    setInvestorFormError(null);
+                    setInvestorForm({ ...investorForm, banks: investorForm.banks.filter((_, j) => j !== i) });
+                  }}
+                >
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
               </div>
             ))}
             <button className="btn btn-sm" onClick={() => setInvestorForm({ ...investorForm, banks: [...investorForm.banks, { id: newId("BK"), bankName: "", account: "", maskedAccount: "" }] })}>Add bank account</button>
             {(["shareholder", "employee", "policyholder"] as const).map((q) => (
               <div key={q}>
                 <div className="field-label">{q[0]!.toUpperCase() + q.slice(1)} eligibility</div>
-                <div className="pill-row">
+                <div className="pill-row pill-row-wrap">
                   {ipos.map((ipo) => {
                     const key = q === "shareholder" ? "shareholderIpos" : q === "employee" ? "employeeIpos" : "policyholderIpos";
                     const on = investorForm[key].includes(ipo.id);
