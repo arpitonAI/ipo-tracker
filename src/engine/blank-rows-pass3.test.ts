@@ -16,6 +16,8 @@ import {
   realBanks,
   realDemats,
   repairBlankInvestorRows,
+  effectiveDefaultDematId,
+  effectiveDefaultBankId,
 } from "./investorRows";
 import {
   runAppBackupRestoreFlow,
@@ -131,7 +133,7 @@ describe("pass 3 G: bank account rule", () => {
     for (const ok of ["123456789", "50100123454102", "123456789012345678"]) expect(checkBankAccount(ok).kind).toBe("valid");
   });
   it("other non-empty entries warn with the agreed text and are not blocked", () => {
-    for (const odd of ["12AB56789", "12345678", "1234567890123456789", "synthetic@upi", "7"]) {
+    for (const odd of ["12AB56789", "12345678", "1234567890123456789", "7"]) {
       const r = checkBankAccount(odd);
       expect(r.kind, odd).toBe("warning");
       if (r.kind === "warning") expect(r.warning).toBe("This doesn't look like a typical Indian bank account number (9–18 digits). Save anyway?");
@@ -185,9 +187,11 @@ describe("pass 3 E: referenced blank rows", () => {
       defaultBankId: "BK-REF",
     });
     finaliseInvestorAccounts(inv, { usedDemats: new Set(["DM-REF"]), usedBanks: new Set(["BK-REF"]) });
-    expect(inv.defaultDematId).toBe("DM-2");
-    expect(inv.defaultBankId).toBe("BK-2");
-    expect(inv.demats.filter((d) => d.isPrimary).map((d) => d.id)).toEqual(["DM-2"]);
+    expect(inv.defaultDematId).toBe("DM-REF");
+    expect(inv.defaultBankId).toBe("BK-REF");
+    expect(inv.demats.filter((d) => d.isPrimary).map((d) => d.id)).toEqual(["DM-REF"]);
+    expect(effectiveDefaultDematId(inv)).toBe("DM-2");
+    expect(effectiveDefaultBankId(inv)).toBe("BK-2");
     expect(inv.demats.map((d) => d.id)).toContain("DM-REF");
     expect(inv.banks.map((b) => b.id)).toContain("BK-REF");
   });

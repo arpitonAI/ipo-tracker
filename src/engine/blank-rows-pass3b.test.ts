@@ -30,7 +30,7 @@ describe("pass 3b: symbol-only account input", () => {
       expect(d.ok && d.rows[0]!.maskedDemat).toBe("DP-XXXX0414");
     }
     expect(checkBankAccount("50100-123456").kind).toBe("valid");
-    expect(checkBankAccount("synthetic@upi").kind).toBe("warning");
+    expect(checkBankAccount("synthetic@upi").kind).toBe("invalid");
   });
 });
 
@@ -55,8 +55,7 @@ describe("pass 3b: shared single-PAN save flow", () => {
         investorId, pan, opts, engine,
         getCurrentSyncPassphrase: () => passphrase,
         minPassphraseLength: 8,
-        onCommitLocalMutation: () => { calls.push("commit"); },
-        waitForPersist: async () => { calls.push("persist"); },
+        onCommitLocalMutation: () => { calls.push("commit"); calls.push("persist"); return true; },
         onSaved: () => { calls.push("saved"); },
       });
     return { engine, calls, run };
@@ -86,16 +85,36 @@ describe("pass 3b: shared single-PAN save flow", () => {
     expect(calls).toEqual(["commit", "persist", "saved"]);
   });
 
-  it("does not notify when persistence fails", async () => {
+  it("rolls back and reports an explicit error when persistence fails", async () => {
     const { engine } = setup();
     const onSaved = vi.fn();
     await expect(runAppSaveSinglePanFlow({
       investorId: "INV-B", pan: "BBBHB0002B", engine,
       getCurrentSyncPassphrase: () => "SyntheticVault#2026", minPassphraseLength: 8,
-      onCommitLocalMutation: () => {},
-      waitForPersist: async () => { throw new Error("synthetic persistence failure"); },
+      onCommitLocalMutation: async () => { throw new Error("synthetic persistence failure"); },
       onSaved,
-    })).rejects.toThrow("synthetic persistence failure");
+    })).rejects.toThrow("Could not save the PAN on this device. Nothing was changed. Try again.");
     expect(onSaved).not.toHaveBeenCalled();
+    expect(engine.panVault.has("INV-B")).toBe(false);
+    expect(engine.investors.get("INV-B")!.maskedPan).toBe("XXXXXXXXXX");
+  });
+
+  it("rolls back a replacement PAN and stays retryable when the local save returns false", async () => {
+    const { engine } = setup();
+    engine.setInvestorPan("INV-B", "BBBHB0002B");
+    const onSaved = () => { throw new Error("success must not be reported"); };
+    await expect(runAppSaveSinglePanFlow({
+      investorId: "INV-B", pan: "CCCHC0003C", engine,
+      getCurrentSyncPassphrase: () => "SyntheticVault#2026", minPassphraseLength: 8,
+      onCommitLocalMutation: async () => false,
+      onSaved,
+    })).rejects.toThrow(/Could not save the PAN on this device/);
+    expect(engine.panVault.get("INV-B")).toBe("BBBHB0002B");
+    await runAppSaveSinglePanFlow({
+      investorId: "INV-B", pan: "CCCHC0003C", engine,
+      getCurrentSyncPassphrase: () => "SyntheticVault#2026", minPassphraseLength: 8,
+      onCommitLocalMutation: async () => true,
+    });
+    expect(engine.panVault.get("INV-B")).toBe("CCCHC0003C");
   });
 });

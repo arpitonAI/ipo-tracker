@@ -259,12 +259,14 @@ describe("pass 3 UI: referenced blank row and legacy rows", () => {
     const user = await start();
     const s = await openEdit(user, "Legacy Ui Test");
     expect((within(s).getByLabelText("Bank account 2 number") as HTMLInputElement).placeholder).toBe("Saved legacy account");
-    expect(document.getElementById(within(s).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).toMatch(/Saved: legacyui@okbank/);
+    expect(document.getElementById(within(s).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).toMatch(/Saved legacy account ••••bank/);
+    expect(document.getElementById(within(s).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).not.toContain("legacyui@okbank");
     expect((within(s).getByLabelText("Demat account 2 broker") as HTMLInputElement).value).toBe("");
     await user.click(within(s).getByRole("button", { name: "Save investor" }));
     await waitFor(() => expect(document.querySelector(".sheet-title")).toBeNull());
     const s2 = await openEdit(user, "Legacy Ui Test");
-    expect(document.getElementById(within(s2).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).toMatch(/Saved: legacyui@okbank/);
+    expect(document.getElementById(within(s2).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).toMatch(/Saved legacy account ••••bank/);
+    expect(document.getElementById(within(s2).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).not.toContain("legacyui@okbank");
     expect(within(s2).getByText("Demat 2")).toBeTruthy();
     expect(within(s2).getByText("Unverified saved row · kept")).toBeTruthy();
   });
@@ -298,8 +300,7 @@ function CheckerHarness({ onEngine }: { onEngine?: (e: CapitalLedgerEngine) => v
       engine,
       getCurrentSyncPassphrase: () => "SyntheticVault#2026",
       minPassphraseLength: MIN_PASSPHRASE_LENGTH,
-      onCommitLocalMutation: () => force((n) => n + 1),
-      waitForPersist: async () => {},
+      onCommitLocalMutation: () => { force((n) => n + 1); return true; },
     });
   };
   return (
@@ -461,5 +462,51 @@ describe("pass 3b: duplicate + mismatch PAN and symbol-only accounts", () => {
     expect(within(s).queryByText("Enter the account number")).toBeNull();
     await user.click(within(s).getByRole("button", { name: "Save investor" }));
     await waitFor(() => expect(document.querySelector(".sheet-title")).toBeNull());
+  });
+});
+
+describe("pass 4: stale investor form error", () => {
+  it("clears a duplicate PAN error when the PAN or entity type changes", async () => {
+    await seed((e) => {
+      e.addInvestor(inv("INV-OWN", "Owner Test", { maskedPan: "XXXXX0001X", panHash: "pan-" + sha256HexSync("AAAPA0001A") }));
+      e.addInvestor(inv("INV-HUF", "Huf Test", { entityType: "huf" }));
+    });
+    const user = await start();
+    const s = await openEdit(user, "Huf Test");
+    const pan = s.querySelector('input[aria-label="PAN"]') as HTMLInputElement;
+    await user.type(pan, "AAAPA0001A");
+    await user.click(within(s).getByRole("button", { name: /Save investor|Confirm the PAN|Fix the duplicate/ }));
+    expect(await within(s).findByText(/already saved for Owner Test/)).toBeTruthy();
+    await user.type(pan, "B");
+    expect(within(s).queryByText(/already saved for Owner Test/)).toBeNull();
+
+    await user.clear(pan);
+    await user.type(pan, "AAAPA0001A");
+    await user.click(within(s).getByRole("button", { name: /Save investor|Confirm the PAN|Fix the duplicate/ }));
+    expect(await within(s).findByText(/already saved for Owner Test/)).toBeTruthy();
+    await user.click(within(s).getByRole("button", { name: "Individual" }));
+    expect(within(s).queryByText(/already saved for Owner Test/)).toBeNull();
+  });
+
+  it("rejects a newly typed UPI ID in the bank field and keeps a saved legacy UPI value", async () => {
+    await seed((e) => {
+      e.addInvestor(inv("INV-L", "Legacy Ui Test", {
+        banks: [
+          { id: "BK-L1", bankName: "HDFC Bank", maskedAccount: "XXXX4102", asbaSupported: true, upiSupported: true },
+          { id: "BK-L2", bankName: "Primary Bank", maskedAccount: "legacyui@okbank", asbaSupported: true, upiSupported: true },
+        ],
+        defaultBankId: "BK-L1",
+      }));
+    });
+    const user = await start();
+    const s = await openEdit(user, "Legacy Ui Test");
+    const helper = document.getElementById(within(s).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent ?? "";
+    expect(helper).toContain("Saved legacy account ••••bank");
+    expect(helper).not.toContain("legacyui@okbank");
+    await user.type(within(s).getByLabelText("Bank account 1 number"), "name@bank");
+    expect(within(s).getByText("UPI IDs are not supported in this field. Enter a bank account number instead.")).toBeTruthy();
+    expect(within(s).queryByRole("button", { name: "Confirm: save this account anyway" })).toBeNull();
+    await user.click(within(s).getByRole("button", { name: /Save investor|Fix Bank/ }));
+    expect(document.querySelector(".sheet-title")).not.toBeNull();
   });
 });

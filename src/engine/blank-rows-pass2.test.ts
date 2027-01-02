@@ -17,6 +17,8 @@ import {
   normaliseBankFormRows,
   normaliseDematFormRows,
   repairBlankInvestorRows,
+  effectiveDefaultDematId,
+  effectiveDefaultBankId,
   snapshotBankDisplay,
 } from "./investorRows";
 import { computeAllotmentCacheFingerprint } from "../services/allotmentRunner";
@@ -240,8 +242,10 @@ describe("pass 2: default / primary consistency", () => {
       defaultBankId: "BK-0",
     });
     repairBlankInvestorRows([inv], []);
-    expect(inv.defaultDematId).toBe("DM-1");
-    expect(inv.defaultBankId).toBe("BK-1");
+    expect(inv.defaultDematId).toBe("DM-0");
+    expect(inv.defaultBankId).toBe("BK-0");
+    expect(effectiveDefaultDematId(inv)).toBe("DM-1");
+    expect(effectiveDefaultBankId(inv)).toBe("BK-1");
   });
   it("finalise is idempotent and never leaves a dangling default", () => {
     const acc = { demats: [{ id: "DM-1", broker: "Zerodha", maskedDemat: "DP-XXXX0414", isPrimary: false }], banks: [{ id: "BK-1", bankName: "HDFC Bank", maskedAccount: "XXXX4102", asbaSupported: true, upiSupported: true }], defaultDematId: "DM-GONE", defaultBankId: "BK-GONE" };
@@ -411,8 +415,10 @@ describe("pass 2 item 9: defaults and primary flag survive every restore path", 
       expect(inv.demats.filter((d) => d.isPrimary).map((d) => d.id)).toEqual([inv.defaultDematId]);
     }
     const ra = e.investors.get("INV-A")!;
-    expect(ra.defaultDematId).toBe("DM-A1");
-    expect(ra.defaultBankId).toBe("BK-A1");
+    expect(ra.defaultDematId).toBe("DM-A2");
+    expect(ra.defaultBankId).toBe("BK-A2");
+    expect(effectiveDefaultDematId(ra)).toBe("DM-A1");
+    expect(effectiveDefaultBankId(ra)).toBe("BK-A1");
   });
   it("a clean snapshot (no blank rows) is restored byte-for-byte unchanged, so no spurious dirty state", () => {
     const e0 = new CapitalLedgerEngine();

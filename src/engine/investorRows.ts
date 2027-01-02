@@ -166,6 +166,16 @@ export function normaliseDematFormRows(rows: DematFormRow[], opts: NormaliseOpti
  * Pass 3 G: a typed bank entry that is not 9-18 digits is saved (after the user's confirmation in
  * the form), masked to its last 4 letters/digits. An entry with no letters or digits is rejected.
  */
+/**
+ * One canonical comparison key for bank account entries typed in the same form.
+ * Removes every character that is not a letter or digit (spaces, dashes, dots, slashes,
+ * underscores and other punctuation) and ignores case. It compares the full entered value,
+ * never only the saved last-4 mask.
+ */
+export function canonicalBankAccountKey(raw: string): string {
+  return String(raw ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+}
+
 export function normaliseBankFormRows(rows: BankFormRow[], opts: NormaliseOptions = {}): NormaliseResult<BankAccount> {
   for (let i = 0; i < rows.length; i++) {
     const bc = checkBankAccount(rows[i]!.account);
@@ -181,7 +191,7 @@ export function normaliseBankFormRows(rows: BankFormRow[], opts: NormaliseOption
   }
   const seen = new Map<string, number>();
   for (let i = 0; i < kept.length; i++) {
-    const typed = normaliseBankAccountInput(kept[i]!.account).toUpperCase();
+    const typed = canonicalBankAccountKey(kept[i]!.account);
     if (!typed) continue;
     const prev = seen.get(typed);
     if (prev !== undefined) {
@@ -271,7 +281,9 @@ export function finaliseInvestorAccounts(
     if (!def) {
       target = inv.demats.find((d) => !isBlankSavedDemat(d)) ?? inv.demats[0];
     } else if (isBlankSavedDemat(def)) {
-      target = inv.demats.find((d) => !isBlankSavedDemat(d)) ?? def;
+      // Keep the stored default. A blank default is resolved only when a new application is planned,
+      // so an older build does not see a rewritten defaultDematId / isPrimary.
+      target = def;
     }
     if (target && target.id !== inv.defaultDematId) {
       inv.defaultDematId = target.id;
@@ -291,7 +303,8 @@ export function finaliseInvestorAccounts(
     if (!def) {
       target = inv.banks.find((b) => !isBlankSavedBank(b)) ?? inv.banks[0];
     } else if (isBlankSavedBank(def)) {
-      target = inv.banks.find((b) => !isBlankSavedBank(b)) ?? def;
+      // Keep the stored default for cross-version stability. See demat note above.
+      target = def;
     }
     if (target && target.id !== inv.defaultBankId) {
       inv.defaultBankId = target.id;
@@ -334,9 +347,12 @@ export function savedIdDisplay(masked: string, kind: "demat" | "bank"): { placeh
   // Other masked legacy formats with a long X run are still shortened only if they are fully standard masks.
   const long = /^(?:DP-)?X{5,}([0-9]{4})$/.exec(v);
   if (long) return { placeholder: "Saved ••••" + long[1], helper: instruction };
+  // Non-standard legacy values (including legacy UPI handles) are never shown in full.
+  const tail = v.replace(/[^A-Za-z0-9]/g, "").slice(-4);
+  const label = kind === "demat" ? "Saved legacy Demat ID" : "Saved legacy account";
   return {
-    placeholder: kind === "demat" ? "Saved legacy Demat ID" : "Saved legacy account",
-    helper: "Saved: " + v + ". " + instruction + ".",
+    placeholder: label,
+    helper: label + (tail ? " ••••" + tail : "") + ". " + instruction + ".",
   };
 }
 
@@ -444,4 +460,18 @@ export function findDuplicateInvestorPan(
 
 export function duplicatePanMessage(ownerName: string): string {
   return `This PAN is already saved for ${ownerName}. Each investor / entity should have its own PAN.`;
+}
+
+/** Default Demat used for a new application. Does not rewrite the stored default. */
+export function effectiveDefaultDematId(inv: Pick<InvestorAccount, "demats" | "defaultDematId">): string {
+  const def = inv.demats.find((d) => d.id === inv.defaultDematId);
+  if (def && !isBlankSavedDemat(def)) return def.id;
+  return (inv.demats.find((d) => !isBlankSavedDemat(d)) ?? def ?? inv.demats[0])!.id;
+}
+
+/** Default bank used for a new application. Does not rewrite the stored default. */
+export function effectiveDefaultBankId(inv: Pick<InvestorAccount, "banks" | "defaultBankId">): string {
+  const def = inv.banks.find((b) => b.id === inv.defaultBankId);
+  if (def && !isBlankSavedBank(def)) return def.id;
+  return (inv.banks.find((b) => !isBlankSavedBank(b)) ?? def ?? inv.banks[0])!.id;
 }

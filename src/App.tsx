@@ -48,6 +48,8 @@ import {
   displayDemats,
   duplicatePanMessage,
   finaliseInvestorAccounts,
+  effectiveDefaultDematId,
+  effectiveDefaultBankId,
   findDuplicateInvestorPan,
   investorMatchesSearch,
   isBlankBankFormRow,
@@ -3964,7 +3966,6 @@ export default function App({ clock }: AppProps = {}) {
       getCurrentSyncPassphrase: () => syncPassphraseRef.current,
       minPassphraseLength: MIN_PASSPHRASE_LENGTH,
       onCommitLocalMutation: () => commitLocalMutation(),
-      waitForPersist: () => persistChainRef.current,
       onSaved: () => notify("Saved PAN encrypted in vault"),
     });
   };
@@ -4209,7 +4210,7 @@ export default function App({ clock }: AppProps = {}) {
             <label className="field-label">Entity type</label>
             <div className="pill-row pill-row-wrap">
               {(["individual", "huf", "partnership", "trust", "corporate"] as InvestorEntityType[]).map((t) => (
-                <button key={t} className={`pill ${investorForm.entityType === t ? "active" : ""}`} onClick={() => setInvestorForm({ ...investorForm, entityType: t })}>
+                <button key={t} className={`pill ${investorForm.entityType === t ? "active" : ""}`} onClick={() => { setPanMismatchConfirmed(null); setInvestorFormError(null); setInvestorForm({ ...investorForm, entityType: t }); }}>
                   {t === "huf" ? "HUF" : t[0]!.toUpperCase() + t.slice(1)}
                 </button>
               ))}
@@ -4255,6 +4256,7 @@ export default function App({ clock }: AppProps = {}) {
               value={investorForm.pan}
               onChange={(e) => {
                 setPanMismatchConfirmed(null);
+                setInvestorFormError(null);
                 const pan = cleanPanInput(e.target.value);
                 // Typing a replacement PAN cancels a staged removal, so the banner disappears at once.
                 setInvestorForm({ ...investorForm, pan, removeSavedPan: pan.length > 0 ? false : investorForm.removeSavedPan });
@@ -4787,8 +4789,8 @@ export default function App({ clock }: AppProps = {}) {
                     const app = engine.createApplication({
                       ipoId: activeIpo.id,
                       investorId: inv.id,
-                      dematId: inv.defaultDematId,
-                      bankId: inv.defaultBankId,
+                      dematId: effectiveDefaultDematId(inv),
+                      bankId: effectiveDefaultBankId(inv),
                       category: draftCategory,
                       lots,
                       timestamp: nowIso(),

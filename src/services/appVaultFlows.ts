@@ -480,8 +480,8 @@ export async function runAppSaveSinglePanFlow(params: {
   engine: CapitalLedgerEngine;
   getCurrentSyncPassphrase: () => string;
   minPassphraseLength: number;
-  onCommitLocalMutation: () => void;
-  waitForPersist: () => Promise<void> | void;
+  /** Resolves true only when the encrypted local save succeeded. */
+  onCommitLocalMutation: () => Promise<boolean> | boolean;
   onSaved?: () => void;
 }): Promise<void> {
   const { investorId, opts, engine, minPassphraseLength } = params;
@@ -503,8 +503,26 @@ export async function runAppSaveSinglePanFlow(params: {
   if (params.getCurrentSyncPassphrase().length < minPassphraseLength) {
     throw new Error("Set a vault passphrase (min " + minPassphraseLength + " chars) before saving PANs.");
   }
+  const before = target
+    ? { maskedPan: target.maskedPan, panHash: target.panHash, vaultPan: engine.panVault.get(investorId) }
+    : null;
   engine.setInvestorPan(investorId, pan);
-  params.onCommitLocalMutation();
-  await params.waitForPersist();
+  let persisted = false;
+  try {
+    persisted = (await params.onCommitLocalMutation()) === true;
+  } catch {
+    persisted = false;
+  }
+  if (!persisted) {
+    // Roll the in-memory PAN back so a failed save is not left looking saved, and can be retried.
+    const current = engine.investors.get(investorId);
+    if (before && current) {
+      current.maskedPan = before.maskedPan;
+      current.panHash = before.panHash;
+      if (before.vaultPan === undefined) engine.removeInvestorPan(investorId);
+      else engine.panVault.set(investorId, before.vaultPan);
+    }
+    throw new Error("Could not save the PAN on this device. Nothing was changed. Try again.");
+  }
   params.onSaved?.();
 }

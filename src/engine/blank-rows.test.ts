@@ -11,6 +11,8 @@ import {
   normaliseDematFormRows,
   referencedAccountIds,
   repairBlankInvestorRows,
+  effectiveDefaultDematId,
+  effectiveDefaultBankId,
 } from "./investorRows";
 import type { InvestorAccount } from "./types";
 
@@ -144,9 +146,11 @@ describe("blank-row fixes: repair already-saved data on load", () => {
     const removed = repairBlankInvestorRows([inv], []);
     expect(removed).toBe(0);
     expect(inv.demats.map((d) => d.id)).toEqual(["DM-BLANK", "DM-1"]);
-    expect(inv.demats.filter((d) => d.isPrimary).map((d) => d.id)).toEqual(["DM-1"]);
-    expect(inv.defaultDematId).toBe("DM-1");
-    expect(inv.defaultBankId).toBe("BK-1");
+    expect(inv.demats.filter((d) => d.isPrimary).map((d) => d.id)).toEqual(["DM-BLANK"]);
+    expect(inv.defaultDematId).toBe("DM-BLANK");
+    expect(inv.defaultBankId).toBe("BK-BLANK");
+    expect(effectiveDefaultDematId(inv)).toBe("DM-1");
+    expect(effectiveDefaultBankId(inv)).toBe("BK-1");
   });
 
   it("never touches rows with real data", () => {

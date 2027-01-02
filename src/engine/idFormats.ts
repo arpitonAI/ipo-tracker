@@ -131,11 +131,14 @@ export function normaliseBankAccountInput(raw: string): string {
  * Pass 3 G (decision recorded in the pass 3 audit):
  * - 9-18 digits: accepted silently.
  * - an entry containing no letters or digits (e.g. "----", "@@@@") is invalid and blocks saving.
+ * - a newly typed UPI-style value (contains "@") is invalid and blocks saving.
  * - any other non-empty entry (alphanumeric, shorter, longer, UPI-style): NOT blocked. It returns a
  *   confirmable warning; the user confirms once ("Save anyway") with the same pattern as the PAN
  *   mismatch warning. No separate UPI field is added.
  * - Already-saved values are never re-checked: the input is blank unless a replacement is typed.
  */
+export const UPI_NOT_SUPPORTED = "UPI IDs are not supported in this field. Enter a bank account number instead.";
+
 export const BANK_FORMAT_WARNING =
   "This doesn't look like a typical Indian bank account number (9–18 digits). Save anyway?";
 
@@ -147,6 +150,8 @@ export type BankAccountCheck =
 
 export function checkBankAccount(raw: string): BankAccountCheck {
   if (isSymbolOnlyAccountInput(raw)) return { kind: "invalid", error: ACCOUNT_NUMBER_REQUIRED };
+  // Newly typed UPI IDs are not supported. Saved legacy UPI values are not re-checked while the input stays blank.
+  if (String(raw ?? "").includes("@")) return { kind: "invalid", error: UPI_NOT_SUPPORTED };
   const account = normaliseBankAccountInput(raw);
   if (!account) return { kind: "empty" };
   if (/^[0-9]{9,18}$/.test(account)) return { kind: "valid", account };
