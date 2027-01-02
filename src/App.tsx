@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  Trash2,
   Database,
   Unlock,
   Upload,
@@ -36,6 +37,34 @@ import {
   type V1Database,
 } from "./engine/migrate";
 import { normalizePan } from "./engine/hash";
+import { checkBankAccount, checkDematId, checkPan, cleanPanInput, normaliseBankAccountInput } from "./engine/idFormats";
+import {
+  bankDisplayMask,
+  bankDisplayName,
+  dematCountForDisplay,
+  dematBrokerDisplayName,
+  dematDisplayLabel,
+  displayBanks,
+  displayDemats,
+  duplicatePanMessage,
+  finaliseInvestorAccounts,
+  effectiveDefaultDematId,
+  effectiveDefaultBankId,
+  findDuplicateInvestorPan,
+  investorMatchesSearch,
+  isBlankBankFormRow,
+  isBlankDematFormRow,
+  isBlankBankMask,
+  isBlankDematMask,
+  isBlankSavedBank,
+  snapshotBankDisplay,
+  savedIdDisplay,
+  isBlankSavedDemat,
+  normaliseBankFormRows,
+  normaliseDematFormRows,
+  panDisplayText,
+  referencedAccountIds,
+} from "./engine/investorRows";
 import { AllotmentCheckerSheet, type CachedIpoAllotmentResult } from "./components/AllotmentCheckerSheet";
 import {
   applyAllotmentPreviewToEngine,
@@ -107,6 +136,7 @@ import {
   runAppLocalRestoreFlow,
   runAppMigrateV1LocalFlow,
   runAppSaveInvestorPanFlow,
+  runAppSaveSinglePanFlow,
   runAppSetVaultPassphraseFlow,
 } from "./services/appVaultFlows";
 import {
@@ -480,14 +510,18 @@ export default function App({ clock }: AppProps = {}) {
     fullName: string;
     entityType: InvestorEntityType;
     pan: string;
-    demats: Array<{ id: string; broker: string; demat: string; maskedDemat: string }>;
-    banks: Array<{ id: string; bankName: string; account: string; maskedAccount: string }>;
+    demats: Array<{ id: string; broker: string; demat: string; maskedDemat: string; savedUnverified?: boolean }>;
+    banks: Array<{ id: string; bankName: string; account: string; maskedAccount: string; savedUnverified?: boolean }>;
     shareholderIpos: string[];
     employeeIpos: string[];
     policyholderIpos: string[];
+    /** Staged "Remove saved PAN": applied only on Save, discarded on Cancel / close. */
+    removeSavedPan?: boolean;
   };
   const [investorForm, setInvestorForm] = useState<InvestorForm | null>(null);
   const [investorFormError, setInvestorFormError] = useState<string | null>(null);
+  /** Pass 3 G: bank rows whose atypical account entry the user confirmed (row id -> normalised value). */
+  const [bankWarningConfirmed, setBankWarningConfirmed] = useState<Record<string, string>>({});
   const [revealIds, setRevealIds] = useState(false);
 
   type IpoForm = {
@@ -528,6 +562,11 @@ export default function App({ clock }: AppProps = {}) {
   const [manualAllotAppId, setManualAllotAppId] = useState<string | null>(null);
   const [manualAllotStatus, setManualAllotStatus] = useState<AllotmentStatus>("allotted");
   const [manualAllotShares, setManualAllotShares] = useState("");
+  const [manualAllotError, setManualAllotError] = useState<string | null>(null);
+  // Eligibility chips: show only open / quota-enabled / already-selected IPOs unless expanded.
+  const [showAllEligibility, setShowAllEligibility] = useState(false);
+  // Item 16: a PAN whose 4th letter does not match the Entity type needs one explicit confirmation.
+  const [panMismatchConfirmed, setPanMismatchConfirmed] = useState<string | null>(null);
   const [v1CloudPasscode, setV1CloudPasscode] = useState("");
   const [extraQuotas, setExtraQuotas] = useState<Record<string, ApplicationCategory[]>>({});
 
@@ -571,7 +610,7 @@ export default function App({ clock }: AppProps = {}) {
           id: app.id,
           ipoId: app.ipoId,
           title: `${app.snapshot.investorFullName} — Bank delay`,
-          detail: `${app.snapshot.ipoName} · ${app.snapshot.bankName} · ${formatINR(pos.pendingEffectivePaisa)} still blocked`,
+          detail: `${app.snapshot.ipoName} · ${snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)} · ${formatINR(pos.pendingEffectivePaisa)} still blocked`,
           tone: "amber",
           target: "capital",
         });
@@ -652,7 +691,7 @@ export default function App({ clock }: AppProps = {}) {
           bankTransactionDate: bankDate,
           serverReceivedAt: nowIso(),
           exceptionLeg: "release",
-          exceptionReason: `Bulk bank delay flagged (${app.snapshot.bankName})`,
+          exceptionReason: `Bulk bank delay flagged (${snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)})`,
         });
         count++;
       } catch (err) {
@@ -1612,8 +1651,7 @@ export default function App({ clock }: AppProps = {}) {
     const filteredInvestors = liveInvestors.filter((inv) => {
       const matchesSearch =
         !search.trim() ||
-        inv.fullName.toLowerCase().includes(search.toLowerCase()) ||
-        inv.banks[0].bankName.toLowerCase().includes(search.toLowerCase());
+        investorMatchesSearch(inv, search);
       const isSel = selectedIds.has(inv.id);
       const matchesPill = filterPill === "all" || (filterPill === "selected" ? isSel : !isSel);
       return matchesSearch && matchesPill;
@@ -1933,7 +1971,7 @@ export default function App({ clock }: AppProps = {}) {
                         <div style={{ minWidth: 0 }}>
                           <div className="investor-name">{inv.fullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {inv.banks[0].bankName} · {inv.demats[0].broker} · {inv.maskedPan}
+                            {displayBanks(inv)[0] ? bankDisplayName(displayBanks(inv)[0]!) : "No bank saved"} · {displayDemats(inv)[0] ? dematBrokerDisplayName(displayDemats(inv)[0]!) : "No Demat saved"} · {panDisplayText(inv.maskedPan)}
                           </div>
                           {existingApps.length > 0 && (
                             <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 5 }}>
@@ -2051,12 +2089,12 @@ export default function App({ clock }: AppProps = {}) {
                         <div>
                           <div className="investor-name">{app.snapshot.investorFullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {app.category.toUpperCase()} · Applied {app.lots}L ({app.snapshot.sharesApplied} sh) · {app.snapshot.bankName}
+                            {app.category.toUpperCase()} · Applied {app.lots}L ({app.snapshot.sharesApplied} sh) · {snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)}
                           </div>
                         </div>
                       </div>
                       <div className="row-right">
-                        <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); setManualAllotAppId(app.id); setManualAllotShares(String(app.allottedShares || "")); }}>Manual</button>
+                        <button className="btn btn-sm" onClick={(e) => { e.stopPropagation(); openManualAllotment(app.id); }}>Manual</button>
                         <span className={`badge ${tone}`}>{formatAllotmentLabel(app.allotmentStatus)}</span>
                         <div style={{ fontSize: 12, color: "#334155" }}>
                           {app.allottedShares > 0 ? `${app.allottedShares} shares` : "0 shares"}
@@ -2127,7 +2165,7 @@ export default function App({ clock }: AppProps = {}) {
                       className={`pill ${bankFilter === bName ? "active" : ""}`}
                       onClick={() => setBankFilter(bName)}
                     >
-                      {bName} ({cnt})
+                      {snapshotBankDisplay(bName, ipoPositions.find(({ app }) => app.snapshot.bankName === bName)?.app.snapshot.maskedBankAccount)} ({cnt})
                     </button>
                   ))}
                 </div>
@@ -2144,7 +2182,7 @@ export default function App({ clock }: AppProps = {}) {
                         <div>
                           <div className="investor-name">{app.snapshot.investorFullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {app.snapshot.bankName} · {pos.exceptionReason ?? formatReconciliationLabel(pos.reconciliationStatus)}
+                            {snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)} · {pos.exceptionReason ?? formatReconciliationLabel(pos.reconciliationStatus)}
                           </div>
                         </div>
                       </div>
@@ -2198,7 +2236,7 @@ export default function App({ clock }: AppProps = {}) {
                         <div>
                           <div className="investor-name">{app.snapshot.investorFullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {app.snapshot.bankName} · Est. debit {formatINR(pos.expectedDebitPaisa)} · Bank pending
+                            {snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)} · Est. debit {formatINR(pos.expectedDebitPaisa)} · Bank pending
                           </div>
                         </div>
                       </div>
@@ -2248,7 +2286,7 @@ export default function App({ clock }: AppProps = {}) {
                         <div>
                           <div className="investor-name">{app.snapshot.investorFullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {app.snapshot.bankName} · {formatAllotmentLabel(app.allotmentStatus)}
+                            {snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)} · {formatAllotmentLabel(app.allotmentStatus)}
                           </div>
                         </div>
                       </div>
@@ -2275,7 +2313,7 @@ export default function App({ clock }: AppProps = {}) {
                         <div>
                           <div className="investor-name">{app.snapshot.investorFullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {app.snapshot.bankName} · {formatReconciliationLabel(pos.reconciliationStatus)}
+                            {snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)} · {formatReconciliationLabel(pos.reconciliationStatus)}
                           </div>
                         </div>
                       </div>
@@ -2428,8 +2466,7 @@ export default function App({ clock }: AppProps = {}) {
       const list = liveInvestors.filter(
         (inv) =>
           !search.trim() ||
-          inv.fullName.toLowerCase().includes(search.toLowerCase()) ||
-          inv.banks[0].bankName.toLowerCase().includes(search.toLowerCase())
+          investorMatchesSearch(inv, search)
       );
       return (
         <div className="content">
@@ -2450,15 +2487,27 @@ export default function App({ clock }: AppProps = {}) {
                   <div>
                     <div className="investor-name">{inv.fullName}</div>
                     <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                      {inv.entityType.toUpperCase()} · {revealIds ? inv.maskedPan : "PAN masked"} · {inv.banks[0]?.bankName}{" "}
-                      <span style={{ whiteSpace: "nowrap" }}>({revealIds ? inv.banks[0]?.maskedAccount : "••••"})</span>
+                      {inv.entityType.toUpperCase()} · {panDisplayText(inv.maskedPan, revealIds)} · {(() => {
+                        // Bank name and mask always come from the same first real bank (default first).
+                        const bank = displayBanks(inv)[0];
+                        if (!bank) return "No bank saved";
+                        const mask = bankDisplayMask(bank, revealIds);
+                        return (
+                          <>
+                            {bankDisplayName(bank)}
+                            {mask && <>{" "}<span style={{ whiteSpace: "nowrap" }}>({mask})</span></>}
+                          </>
+                        );
+                      })()}
                     </div>
                     <div style={{ fontSize: 11, color: "#64748B", marginTop: 2 }}>
-                      {inv.demats.map((d) => `${d.broker} ${revealIds ? d.maskedDemat : "DP-••••"}`).join(" · ")}
+                      {displayDemats(inv).length > 0
+                        ? displayDemats(inv).map((d) => dematDisplayLabel(d, revealIds)).join(" · ")
+                        : "No Demat saved"}
                     </div>
                   </div>
                 </div>
-                <span className="badge badge-slate">{inv.demats.length} Demat</span>
+                <span className="badge badge-slate">{dematCountForDisplay(inv)} Demat</span>
               </div>
             ))}
           </div>
@@ -2538,7 +2587,7 @@ export default function App({ clock }: AppProps = {}) {
                   <div>
                     <div className="investor-name">{app.snapshot.investorFullName}</div>
                     <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                      {app.snapshot.ipoName} · {app.snapshot.bankName}
+                      {app.snapshot.ipoName} · {snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)}
                     </div>
                   </div>
                 </div>
@@ -2624,7 +2673,7 @@ export default function App({ clock }: AppProps = {}) {
             <div>
               <div style={{ fontSize: 16, fontWeight: 700 }}>{app.snapshot.investorFullName}</div>
               <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                {app.snapshot.ipoName} · {app.snapshot.bankName}
+                {app.snapshot.ipoName} · {snapshotBankDisplay(app.snapshot.bankName, app.snapshot.maskedBankAccount)}
               </div>
             </div>
             <span className="badge badge-slate">{formatReconciliationLabel(pos.reconciliationStatus)}</span>
@@ -2687,7 +2736,7 @@ export default function App({ clock }: AppProps = {}) {
               value={overrideAmountRs}
               onChange={(e) => setOverrideAmountRs(e.target.value)}
             />
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div className="settlement-bank-grid">
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600, display: "block", marginBottom: 4 }}>Bank date</label>
                 <input
@@ -3301,14 +3350,25 @@ export default function App({ clock }: AppProps = {}) {
   // -----------------------------------------------------------------------
   // Pass 3 production screens: Investors, IPO terms, bank blocks, allotments
   // -----------------------------------------------------------------------
-  const maskTail = (value: string, prefix: string): string => {
-    const v = value.replace(/[^A-Za-z0-9]/g, "");
-    return v.length >= 4 ? prefix + v.slice(-4) : prefix + "XXXX";
-  };
   const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
+  /** Shared close for Cancel and backdrop tap: discards staged edits and clears transient secrets/errors. */
+  const closeInvestorForm = () => {
+    setInvestorForm(null);
+    setInvestorFormError(null);
+    setInvestorPassphraseInput("");
+    setShowAllEligibility(false);
+    setPanMismatchConfirmed(null);
+    setBankWarningConfirmed({});
+  };
 
   const openInvestorForm = (id: string | null) => {
     setInvestorFormError(null);
+    // A passphrase typed for another investor must never carry over.
+    setInvestorPassphraseInput("");
+    setShowAllEligibility(false);
+    setPanMismatchConfirmed(null);
+    setBankWarningConfirmed({});
     if (!id) {
       setInvestorForm({
         id: null,
@@ -3330,12 +3390,46 @@ export default function App({ clock }: AppProps = {}) {
       fullName: inv.fullName,
       entityType: inv.entityType,
       pan: "",
-      demats: inv.demats.map((d) => ({ id: d.id, broker: d.broker, demat: "", maskedDemat: d.maskedDemat })),
-      banks: inv.banks.map((b) => ({ id: b.id, bankName: b.bankName, account: "", maskedAccount: b.maskedAccount })),
+      // Pass 3 B: the default labels "Primary Broker" / "Primary Bank" are never shown as editable text.
+      // Pass 3 H: a saved blank-looking row keeps its saved mask and is marked savedUnverified so a
+      // later save keeps it (it may be an old short ID) unless the user removes it.
+      demats: inv.demats.map((d) => {
+        const saved = { id: d.id, broker: d.broker, demat: "", maskedDemat: d.maskedDemat };
+        const blank = isBlankDematFormRow(saved);
+        const broker = d.broker.trim().toLowerCase() === "primary broker" ? "" : d.broker;
+        return { ...saved, broker, savedUnverified: blank };
+      }),
+      banks: inv.banks.map((b) => {
+        const saved = { id: b.id, bankName: b.bankName, account: "", maskedAccount: b.maskedAccount };
+        const blank = isBlankBankFormRow(saved);
+        const bankName = b.bankName.trim().toLowerCase() === "primary bank" ? "" : b.bankName;
+        return { ...saved, bankName, savedUnverified: blank };
+      }),
       shareholderIpos: [...(inv.eligibleShareholderIpos ?? [])],
       employeeIpos: [...(inv.eligibleEmployeeIpos ?? [])],
       policyholderIpos: [...(inv.eligiblePolicyholderIpos ?? [])],
     });
+  };
+
+  /** Item 16: short description of the first format problem, shown on the Save button; null when all typed IDs are valid. */
+  const investorSaveProblem = (form: InvestorForm): string | null => {
+    if (checkPan(form.pan, form.entityType).kind === "invalid") return "Fix the PAN before saving";
+    const badDemat = form.demats.findIndex((d) => checkDematId(d.demat).kind === "invalid");
+    if (badDemat >= 0) return `Fix Demat ${badDemat + 1} ID before saving`;
+    const badBank = form.banks.findIndex((b) => checkBankAccount(b.account).kind === "invalid");
+    if (badBank >= 0) return `Fix Bank ${badBank + 1} account number before saving`;
+    const warnBank = form.banks.findIndex((b) => {
+      const bc = checkBankAccount(b.account);
+      return bc.kind === "warning" && bankWarningConfirmed[b.id] !== normaliseBankAccountInput(b.account);
+    });
+    if (warnBank >= 0) return `Confirm the Bank ${warnBank + 1} account warning to save`;
+    const pc = checkPan(form.pan, form.entityType);
+    if (pc.kind === "valid" && investorFormError) {
+      const clash = findDuplicateInvestorPan(pc.pan, engine.investors.values(), engine.panVault, form.id);
+      if (clash && investorFormError === duplicatePanMessage(clash.fullName)) return "Fix the duplicate PAN before saving";
+    }
+    if (pc.kind === "valid" && pc.mismatchWarning && panMismatchConfirmed !== `${pc.pan}|${form.entityType}`) return "Confirm the PAN / Entity type warning to save";
+    return null;
   };
 
   const saveInvestorForm = async () => {
@@ -3346,39 +3440,106 @@ export default function App({ clock }: AppProps = {}) {
       setInvestorFormError("Enter the full investor / entity name.");
       return;
     }
-    if (investorForm.demats.length === 0 || investorForm.banks.length === 0) {
-      setInvestorFormError("Add at least one Demat account and one bank account.");
+    const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
+    const refs = existing ? referencedAccountIds(existing.id, engine.applications.values()) : { demats: new Set<string>(), banks: new Set<string>() };
+    // Blank-row fix: rows added by mistake and left empty are dropped here, duplicates are rejected,
+    // and a Demat / bank still used by this investor's applications cannot be removed.
+    // Pass 3 E/H: referenced blank rows and saved unverified rows are kept (never counted as real).
+    const dematRes = normaliseDematFormRows(investorForm.demats, { referencedIds: refs.demats });
+    if (!dematRes.ok) {
+      setInvestorFormError(dematRes.error);
       return;
     }
-    const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
-    const demats = investorForm.demats.map((d, i) => ({
-      id: d.id,
-      broker: d.broker.trim() || "Primary Broker",
-      maskedDemat: d.demat.trim() ? maskTail(d.demat, "DP-XXXX") : d.maskedDemat || "DP-XXXXXXXX",
-      isPrimary: i === 0,
-    }));
-    const banks = investorForm.banks.map((b) => ({
-      id: b.id,
-      bankName: b.bankName.trim() || "Primary Bank",
-      maskedAccount: b.account.trim() ? maskTail(b.account, "XXXX") : b.maskedAccount || "XXXXXXXX",
-      asbaSupported: true,
-      upiSupported: true,
-    }));
+    const bankRes = normaliseBankFormRows(investorForm.banks, { referencedIds: refs.banks });
+    if (!bankRes.ok) {
+      setInvestorFormError(bankRes.error);
+      return;
+    }
+    const demats = dematRes.rows;
+    const banks = bankRes.rows;
+    if (existing) {
+      const missingDemat = existing.demats.find((d) => refs.demats.has(d.id) && !demats.some((x) => x.id === d.id));
+      if (missingDemat) {
+        setInvestorFormError(`The Demat account "${dematBrokerDisplayName(missingDemat)}" is used by this investor's applications, so it cannot be removed.`);
+        return;
+      }
+      const missingBank = existing.banks.find((b) => refs.banks.has(b.id) && !banks.some((x) => x.id === b.id));
+      if (missingBank) {
+        setInvestorFormError(`The bank account "${bankDisplayName(missingBank)}" is used by this investor's applications, so it cannot be removed.`);
+        return;
+      }
+      // A referenced account must also not be blanked out (e.g. by clearing the only row's fields).
+      const blankedDemat = existing.demats.find(
+        (d) => refs.demats.has(d.id) && !isBlankSavedDemat(d) && demats.some((x) => x.id === d.id && isBlankSavedDemat(x))
+      );
+      if (blankedDemat) {
+        setInvestorFormError(`The Demat account "${dematBrokerDisplayName(blankedDemat)}" is used by this investor's applications, so it cannot be cleared.`);
+        return;
+      }
+      const blankedBank = existing.banks.find(
+        (b) => refs.banks.has(b.id) && !isBlankSavedBank(b) && banks.some((x) => x.id === b.id && isBlankSavedBank(x))
+      );
+      if (blankedBank) {
+        setInvestorFormError(`The bank account "${bankDisplayName(blankedBank)}" is used by this investor's applications, so it cannot be cleared.`);
+        return;
+      }
+    }
+    const panCheck = checkPan(investorForm.pan, investorForm.entityType);
+    if (panCheck.kind === "invalid") {
+      setInvestorFormError(panCheck.error);
+      return;
+    }
+    const typedPan = panCheck.kind === "valid" ? panCheck.pan : "";
+    if (typedPan.length === 10) {
+      const clash = findDuplicateInvestorPan(typedPan, engine.investors.values(), engine.panVault, existing?.id);
+      if (clash) {
+        setPanMismatchConfirmed(null);
+        setInvestorFormError(duplicatePanMessage(clash.fullName));
+        return;
+      }
+    }
+    if (panCheck.kind === "valid" && panCheck.mismatchWarning && panMismatchConfirmed !== `${typedPan}|${investorForm.entityType}`) {
+      setInvestorFormError(panCheck.mismatchWarning);
+      return;
+    }
+    // Pass 3 G: atypical bank entries need one explicit confirmation each.
+    for (const b of investorForm.banks) {
+      const bc = checkBankAccount(b.account);
+      if (bc.kind === "warning" && bankWarningConfirmed[b.id] !== normaliseBankAccountInput(b.account)) {
+        setInvestorFormError(`Bank account ${investorForm.banks.indexOf(b) + 1}: ${bc.warning}`);
+        return;
+      }
+    }
+    // Defaults: keep the existing default when it survives; otherwise prefer the first real row.
+    const accounts: Pick<import("./engine/types").InvestorAccount, "demats" | "banks" | "defaultDematId" | "defaultBankId"> = {
+      demats,
+      banks,
+      defaultDematId:
+        existing && demats.some((d) => d.id === existing.defaultDematId)
+          ? existing.defaultDematId
+          : (demats.find((d) => !isBlankSavedDemat(d)) ?? demats[0]!).id,
+      defaultBankId:
+        existing && banks.some((b) => b.id === existing.defaultBankId)
+          ? existing.defaultBankId
+          : (banks.find((b) => !isBlankSavedBank(b)) ?? banks[0]!).id,
+    };
+    // Moves a default that points at a blank placeholder to a real row, and aligns isPrimary with the default.
+    finaliseInvestorAccounts(accounts);
     const id = existing?.id ?? newId("INV");
     const invRes = await runAppSaveInvestorPanFlow({
       investor: {
         id,
         fullName: name,
         entityType: investorForm.entityType,
-        demats,
-        banks,
-        defaultDematId: demats[0]!.id,
-        defaultBankId: banks[0]!.id,
+        demats: accounts.demats,
+        banks: accounts.banks,
+        defaultDematId: accounts.defaultDematId,
+        defaultBankId: accounts.defaultBankId,
         eligibleShareholderIpos: investorForm.shareholderIpos,
         eligibleEmployeeIpos: investorForm.employeeIpos,
         eligiblePolicyholderIpos: investorForm.policyholderIpos,
       },
-      rawPan: investorForm.pan,
+      rawPan: typedPan,
       existingInvestor: existing,
       fallbackNoPanHash: "no-pan-" + newId("INV"),
       currentSyncPassphrase: syncPassphraseRef.current,
@@ -3401,9 +3562,16 @@ export default function App({ clock }: AppProps = {}) {
       setInvestorFormError(invRes.error ?? "Could not save investor.");
       return;
     }
-    setInvestorForm(null);
-    setInvestorPassphraseInput("");
-    notify(existing ? `Updated ${name}` : `Added ${name}`);
+    // Staged "Remove saved PAN" takes effect only now, on Save (and only if no replacement PAN was typed).
+    let removedPan = false;
+    if (existing && investorForm.removeSavedPan && typedPan.length === 0 && engine.panVault.has(existing.id)) {
+      engine.removeInvestorPan(existing.id);
+      commitLocalMutation();
+      removedPan = true;
+    }
+    closeInvestorForm();
+    // One combined message, so the removal notice is not immediately overwritten.
+    notify((existing ? `Updated ${name}` : `Added ${name}`) + (removedPan ? " · Removed saved PAN from vault" : ""));
   };
 
   const openIpoForm = (id: string | null) => {
@@ -3469,6 +3637,15 @@ export default function App({ clock }: AppProps = {}) {
     const lot = Math.floor(Number(ipoForm.lotSize));
     if (!name || !upper || upper <= 0 || !lower || lower <= 0 || !Number.isSafeInteger(lot) || lot <= 0) {
       setIpoFormError("Enter IPO name, price band and a positive lot size.");
+      return;
+    }
+    // Duplicate guard: the same IPO added twice would split its applications across two records.
+    const nameKey = name.toLowerCase().replace(/\s+/g, " ");
+    const sameName = [...engine.ipos.values()].find(
+      (o) => o.id !== ipoForm.id && o.name.trim().toLowerCase().replace(/\s+/g, " ") === nameKey
+    );
+    if (sameName) {
+      setIpoFormError(`An IPO named "${sameName.name}" already exists. Open it from the IPOs tab instead of adding it again.`);
       return;
     }
     const dates = [ipoForm.openDate, ipoForm.closeDate, ipoForm.allotmentDate, ipoForm.listingDate];
@@ -3631,12 +3808,36 @@ export default function App({ clock }: AppProps = {}) {
     });
   };
 
+  const closeManualAllotment = () => {
+    setManualAllotAppId(null);
+    setManualAllotError(null);
+    setManualAllotShares("");
+  };
+
+  /** Opens Manual allotment for one application, seeded from that application's own current state. */
+  const openManualAllotment = (appId: string) => {
+    const app = engine.applications.get(appId);
+    const st = app?.allotmentStatus;
+    const status: AllotmentStatus = st === "partial" || st === "not_allotted" || st === "allotted" ? st : "allotted";
+    setManualAllotStatus(status);
+    setManualAllotShares(status !== "not_allotted" && app && app.allottedShares > 0 ? String(app.allottedShares) : "");
+    setManualAllotError(null);
+    setManualAllotAppId(appId);
+  };
+
   const recordManualAllotment = () => {
     if (guardVaultLockedForEdits()) return;
     if (!manualAllotAppId) return;
     const app = engine.applications.get(manualAllotAppId);
     if (!app) return;
-    const shares = Math.floor(Number(manualAllotShares || "0"));
+    const rawShares = manualAllotShares.trim();
+    if (manualAllotStatus !== "not_allotted") {
+      if (!/^\d+$/.test(rawShares) || Number(rawShares) <= 0) {
+        setManualAllotError(manualAllotStatus === "partial" ? "Enter how many shares were allotted (a whole number above 0)." : "Enter the allotted shares (a whole number above 0), or choose Not allotted.");
+        return;
+      }
+    }
+    const shares = manualAllotStatus === "not_allotted" ? 0 : Number(rawShares);
     try {
       if (!app.submitted) engine.submitApplication(app.id, nowIso());
       engine.recordAllotmentCheck({
@@ -3649,11 +3850,12 @@ export default function App({ clock }: AppProps = {}) {
         idempotencyKey: `manual-allot-${app.id}-${manualAllotStatus}-${shares}-${engine.getAllotmentHistory(app.id).length}`,
         rawNote: "Manual allotment entry",
       });
-      setManualAllotAppId(null);
+      closeManualAllotment();
       commitLocalMutation();
       notify("Allotment recorded");
     } catch (err) {
-      setAllotmentCheckMsg(err instanceof Error ? err.message : "Could not record allotment");
+      // Show the error inside the sheet, not behind its backdrop.
+      setManualAllotError(err instanceof Error ? err.message : "Could not record allotment");
     }
   };
 
@@ -3754,15 +3956,19 @@ export default function App({ clock }: AppProps = {}) {
     );
   };
 
-  const handleSaveSinglePan = async (investorId: string, pan: string) => {
+  const handleSaveSinglePan = async (investorId: string, pan: string, opts?: { confirmMismatch?: boolean }) => {
     if (guardVaultLockedForEdits()) return;
-    if (syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH) {
-      throw new Error(`Set a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) before saving PANs.`);
-    }
-    engine.setInvestorPan(investorId, pan);
-    commitLocalMutation();
-    await persistChainRef.current;
-    notify("Saved PAN encrypted in vault");
+    await runAppSaveSinglePanFlow({
+      investorId,
+      pan,
+      opts,
+      engine,
+      getCurrentSyncPassphrase: () => syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      onCommitLocalMutation: () => commitLocalMutation(),
+      onRollback: () => refresh(),
+      onSaved: () => notify("Saved PAN encrypted in vault"),
+    });
   };
 
   /**
@@ -3997,24 +4203,24 @@ export default function App({ clock }: AppProps = {}) {
   const renderProductionSheets = () => (
     <>
       {investorForm && (
-        <div className="sheet-backdrop" onClick={() => setInvestorForm(null)}>
+        <div className="sheet-backdrop" onClick={closeInvestorForm}>
           <div className="sheet-panel form-stack" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-title">{investorForm.id ? "Edit investor / entity" : "Add investor / entity"}</div>
             <label className="field-label">Full name</label>
             <input className="search-input" value={investorForm.fullName} onChange={(e) => setInvestorForm({ ...investorForm, fullName: e.target.value })} />
             <label className="field-label">Entity type</label>
-            <div className="pill-row">
-              {(["individual", "huf", "partnership", "trust"] as InvestorEntityType[]).map((t) => (
-                <button key={t} className={`pill ${investorForm.entityType === t ? "active" : ""}`} onClick={() => setInvestorForm({ ...investorForm, entityType: t })}>
+            <div className="pill-row pill-row-wrap">
+              {(["individual", "huf", "partnership", "trust", "corporate"] as InvestorEntityType[]).map((t) => (
+                <button key={t} className={`pill ${investorForm.entityType === t ? "active" : ""}`} onClick={() => { setPanMismatchConfirmed(null); setInvestorFormError(null); setInvestorForm({ ...investorForm, entityType: t }); }}>
                   {t === "huf" ? "HUF" : t[0]!.toUpperCase() + t.slice(1)}
                 </button>
               ))}
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <label className="field-label" style={{ margin: 0 }}>
                 PAN (saved encrypted in your vault{investorForm.id ? "; leave blank to keep current" : ""})
               </label>
-              {investorForm.id && engine.panVault.has(investorForm.id) && (
+              {investorForm.id && engine.panVault.has(investorForm.id) && !investorForm.removeSavedPan && (
                 <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                   <span className="badge badge-green" style={{ fontSize: 11 }}>PAN saved ✓</span>
                   <button
@@ -4022,12 +4228,23 @@ export default function App({ clock }: AppProps = {}) {
                     style={{ padding: "2px 8px", fontSize: 11 }}
                     onClick={() => {
                       if (guardVaultLockedForEdits()) return;
-                      engine.removeInvestorPan(investorForm.id!);
-                      commitLocalMutation();
-                      notify("Removed saved PAN from vault");
+                      // Staged only: nothing is deleted until "Save investor"; Cancel keeps the PAN.
+                      setInvestorForm({ ...investorForm, removeSavedPan: true });
                     }}
                   >
                     Remove saved PAN
+                  </button>
+                </div>
+              )}
+              {investorForm.id && investorForm.removeSavedPan && (
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <span className="badge badge-amber" style={{ fontSize: 11 }}>PAN will be removed on Save</span>
+                  <button
+                    className="btn btn-sm"
+                    style={{ padding: "2px 8px", fontSize: 11 }}
+                    onClick={() => setInvestorForm({ ...investorForm, removeSavedPan: false })}
+                  >
+                    Keep PAN
                   </button>
                 </div>
               )}
@@ -4035,11 +4252,42 @@ export default function App({ clock }: AppProps = {}) {
             <input
               className="search-input"
               autoCapitalize="characters"
-              maxLength={10}
+              maxLength={20}
+              aria-label="PAN"
               value={investorForm.pan}
-              onChange={(e) => setInvestorForm({ ...investorForm, pan: e.target.value.toUpperCase() })}
-              placeholder={investorForm.id && engine.panVault.has(investorForm.id) ? "Enter new PAN to replace saved PAN" : "ABCDE1234F"}
+              onChange={(e) => {
+                setPanMismatchConfirmed(null);
+                setInvestorFormError(null);
+                const pan = cleanPanInput(e.target.value);
+                // Typing a replacement PAN cancels a staged removal, so the banner disappears at once.
+                setInvestorForm({ ...investorForm, pan, removeSavedPan: pan.length > 0 ? false : investorForm.removeSavedPan });
+              }}
+              placeholder={investorForm.id && engine.panVault.has(investorForm.id) ? "Enter new PAN to replace saved PAN" : "ABCPE1234F"}
             />
+            {(() => {
+              const pc = checkPan(investorForm.pan, investorForm.entityType);
+              if (pc.kind === "invalid") return <div className="field-error" role="alert">{pc.error}</div>;
+              if (pc.kind === "valid" && pc.mismatchWarning) {
+                // A duplicate reported by Save takes precedence; don't also ask to confirm the mismatch.
+                const clash = investorFormError ? findDuplicateInvestorPan(pc.pan, engine.investors.values(), engine.panVault, investorForm.id) : null;
+                if (clash && investorFormError === duplicatePanMessage(clash.fullName)) return null;
+                const key = `${pc.pan}|${investorForm.entityType}`;
+                return (
+                  <div className="field-warning" role="alert">
+                    <div>{pc.mismatchWarning}</div>
+                    {panMismatchConfirmed === key ? (
+                      <div style={{ fontWeight: 600 }}>Confirmed. Tap "Save investor" to save.</div>
+                    ) : (
+                      <button type="button" className="btn btn-sm" onClick={() => { setPanMismatchConfirmed(key); setInvestorFormError(null); }}>
+                        Confirm: save this PAN anyway
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+              if (pc.kind === "valid") return <div className="field-hint">PAN format OK · {pc.holderType}</div>;
+              return null;
+            })()}
             {normalizePan(investorForm.pan).length > 0 && syncPassphrase.length < MIN_PASSPHRASE_LENGTH && (
               <div>
                 <label className="field-label">Set vault passphrase (min {MIN_PASSPHRASE_LENGTH} chars, required for encrypted PAN storage)</label>
@@ -4053,57 +4301,182 @@ export default function App({ clock }: AppProps = {}) {
               </div>
             )}
             <div className="field-label">Demat accounts</div>
-            {investorForm.demats.map((d, i) => (
-              <div key={d.id} className="form-grid-2">
-                <input className="search-input" placeholder="Broker" value={d.broker} onChange={(e) => {
-                  const demats = investorForm.demats.slice();
-                  demats[i] = { ...d, broker: e.target.value };
-                  setInvestorForm({ ...investorForm, demats });
-                }} />
-                <input className="search-input" placeholder={d.maskedDemat || "Demat / client ID"} value={d.demat} onChange={(e) => {
-                  const demats = investorForm.demats.slice();
-                  demats[i] = { ...d, demat: e.target.value };
-                  setInvestorForm({ ...investorForm, demats });
-                }} />
-              </div>
-            ))}
+            {investorForm.demats.map((d, i) => {
+              const sole = investorForm.demats.length === 1;
+              return (
+                <div key={d.id} className="account-card">
+                  <div className="account-card-head">
+                    <span className="account-card-title">Demat {i + 1}</span>
+                    {d.savedUnverified && isBlankDematFormRow(d) && (
+                      <span className="badge badge-amber account-unverified" style={{ fontSize: 11 }}>Unverified saved row · kept</span>
+                    )}
+                    <button
+                      type="button"
+                      className={`row-remove ${sole ? "row-clear" : ""}`}
+                      aria-label={sole ? "Clear Demat account 1" : `Remove Demat account ${i + 1}`}
+                      title={sole ? "Clear this Demat account" : "Remove this Demat account"}
+                      onClick={() => {
+                        // Referential integrity first, for BOTH clearing the last row and removing a row.
+                        if (investorForm.id) {
+                          const refs = referencedAccountIds(investorForm.id, engine.applications.values());
+                          if (refs.demats.has(d.id)) {
+                            setInvestorFormError(`Demat account ${i + 1} is used by this investor's applications, so it cannot be ${sole ? "cleared" : "removed"}.`);
+                            return;
+                          }
+                        }
+                        setInvestorFormError(null);
+                        if (sole) {
+                          // Last remaining row: clear it instead of leaving the investor with no Demat row.
+                          setInvestorForm({ ...investorForm, demats: [{ ...d, broker: "", demat: "", maskedDemat: "" }] });
+                          return;
+                        }
+                        setInvestorForm({ ...investorForm, demats: investorForm.demats.filter((_, j) => j !== i) });
+                      }}
+                    >
+                      {sole ? "Clear" : (<><Trash2 size={14} aria-hidden="true" /> Remove</>)}
+                    </button>
+                  </div>
+                  <input className="search-input" aria-label={`Demat account ${i + 1} broker`} placeholder="Broker (optional)" value={d.broker} onChange={(e) => {
+                    const demats = investorForm.demats.slice();
+                    demats[i] = { ...d, broker: e.target.value };
+                    setInvestorForm({ ...investorForm, demats });
+                  }} />
+                  <input className="search-input" aria-describedby={d.maskedDemat && !isBlankDematMask(d.maskedDemat) ? `saved-help-demat-${i}` : undefined} aria-label={`Demat account ${i + 1} DP / client ID`} placeholder={d.maskedDemat && !isBlankDematMask(d.maskedDemat) ? savedIdDisplay(d.maskedDemat, "demat").placeholder : "NSDL (IN+14 digits) or CDSL (16 digits)"} value={d.demat} onChange={(e) => {
+                    const demats = investorForm.demats.slice();
+                    demats[i] = { ...d, demat: e.target.value };
+                    setInvestorForm({ ...investorForm, demats });
+                  }} />
+                  {d.maskedDemat && !isBlankDematMask(d.maskedDemat) && (
+                    <div id={`saved-help-demat-${i}`} className="field-helper">{savedIdDisplay(d.maskedDemat, "demat").helper}</div>
+                  )}
+                  {(() => {
+                    const dc = checkDematId(d.demat);
+                    if (dc.kind === "invalid") return <div className="field-error" role="alert">{dc.error}</div>;
+                    if (dc.kind === "valid") return <div className="field-hint"><span className="depository-badge">{dc.depository}</span> Demat / BO ID format OK</div>;
+                    return null;
+                  })()}
+                </div>
+              );
+            })}
             <button className="btn btn-sm" onClick={() => setInvestorForm({ ...investorForm, demats: [...investorForm.demats, { id: newId("DM"), broker: "", demat: "", maskedDemat: "" }] })}>Add Demat account</button>
             <div className="field-label">Bank accounts</div>
-            {investorForm.banks.map((b, i) => (
-              <div key={b.id} className="form-grid-2">
-                <input className="search-input" placeholder="Bank" value={b.bankName} onChange={(e) => {
-                  const banks = investorForm.banks.slice();
-                  banks[i] = { ...b, bankName: e.target.value };
-                  setInvestorForm({ ...investorForm, banks });
-                }} />
-                <input className="search-input" placeholder={b.maskedAccount || "Account / UPI"} value={b.account} onChange={(e) => {
-                  const banks = investorForm.banks.slice();
-                  banks[i] = { ...b, account: e.target.value };
-                  setInvestorForm({ ...investorForm, banks });
-                }} />
-              </div>
-            ))}
-            <button className="btn btn-sm" onClick={() => setInvestorForm({ ...investorForm, banks: [...investorForm.banks, { id: newId("BK"), bankName: "", account: "", maskedAccount: "" }] })}>Add bank account</button>
-            {(["shareholder", "employee", "policyholder"] as const).map((q) => (
-              <div key={q}>
-                <div className="field-label">{q[0]!.toUpperCase() + q.slice(1)} eligibility</div>
-                <div className="pill-row">
-                  {ipos.map((ipo) => {
-                    const key = q === "shareholder" ? "shareholderIpos" : q === "employee" ? "employeeIpos" : "policyholderIpos";
-                    const on = investorForm[key].includes(ipo.id);
+            {investorForm.banks.map((b, i) => {
+              const sole = investorForm.banks.length === 1;
+              return (
+                <div key={b.id} className="account-card">
+                  <div className="account-card-head">
+                    <span className="account-card-title">Bank {i + 1}</span>
+                    {b.savedUnverified && isBlankBankFormRow(b) && (
+                      <span className="badge badge-amber account-unverified" style={{ fontSize: 11 }}>Unverified saved row · kept</span>
+                    )}
+                    <button
+                      type="button"
+                      className={`row-remove ${sole ? "row-clear" : ""}`}
+                      aria-label={sole ? "Clear bank account 1" : `Remove bank account ${i + 1}`}
+                      title={sole ? "Clear this bank account" : "Remove this bank account"}
+                      onClick={() => {
+                        if (investorForm.id) {
+                          const refs = referencedAccountIds(investorForm.id, engine.applications.values());
+                          if (refs.banks.has(b.id)) {
+                            setInvestorFormError(`Bank account ${i + 1} is used by this investor's applications, so it cannot be ${sole ? "cleared" : "removed"}.`);
+                            return;
+                          }
+                        }
+                        setInvestorFormError(null);
+                        if (sole) {
+                          setInvestorForm({ ...investorForm, banks: [{ ...b, bankName: "", account: "", maskedAccount: "" }] });
+                          return;
+                        }
+                        setInvestorForm({ ...investorForm, banks: investorForm.banks.filter((_, j) => j !== i) });
+                      }}
+                    >
+                      {sole ? "Clear" : (<><Trash2 size={14} aria-hidden="true" /> Remove</>)}
+                    </button>
+                  </div>
+                  <input className="search-input" aria-label={`Bank account ${i + 1} name`} placeholder="Bank name (optional)" value={b.bankName} onChange={(e) => {
+                    const banks = investorForm.banks.slice();
+                    banks[i] = { ...b, bankName: e.target.value };
+                    setInvestorForm({ ...investorForm, banks });
+                  }} />
+                  <input className="search-input" aria-describedby={b.maskedAccount && !isBlankBankMask(b.maskedAccount) ? `saved-help-bank-${i}` : undefined} aria-label={`Bank account ${i + 1} number`} placeholder={b.maskedAccount && !isBlankBankMask(b.maskedAccount) ? savedIdDisplay(b.maskedAccount, "bank").placeholder : "Account number (optional, 9 to 18 digits)"} value={b.account} onChange={(e) => {
+                    const banks = investorForm.banks.slice();
+                    banks[i] = { ...b, account: e.target.value };
+                    setInvestorForm({ ...investorForm, banks });
+                  }} />
+                  {b.maskedAccount && !isBlankBankMask(b.maskedAccount) && (
+                    <div id={`saved-help-bank-${i}`} className="field-helper">{savedIdDisplay(b.maskedAccount, "bank").helper}</div>
+                  )}
+                  {(() => {
+                    const bc = checkBankAccount(b.account);
+                    if (bc.kind === "invalid") return <div className="field-error" role="alert">{bc.error}</div>;
+                    if (bc.kind !== "warning") return null;
+                    const confirmed = bankWarningConfirmed[b.id] === normaliseBankAccountInput(b.account);
                     return (
-                      <button key={ipo.id} className={`pill ${on ? "active" : ""}`} onClick={() => {
-                        const next = on ? investorForm[key].filter((x) => x !== ipo.id) : [...investorForm[key], ipo.id];
-                        setInvestorForm({ ...investorForm, [key]: next });
-                      }}>{ipo.name}</button>
+                      <div className="field-warning" role="alert">
+                        <div>{bc.warning}</div>
+                        {confirmed ? (
+                          <div style={{ fontWeight: 600 }}>Confirmed. Tap "Save investor" to save.</div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setBankWarningConfirmed({ ...bankWarningConfirmed, [b.id]: normaliseBankAccountInput(b.account) });
+                              setInvestorFormError(null);
+                            }}
+                          >
+                            Confirm: save this account anyway
+                          </button>
+                        )}
+                      </div>
                     );
-                  })}
+                  })()}
                 </div>
+              );
+            })}
+            <button className="btn btn-sm" onClick={() => setInvestorForm({ ...investorForm, banks: [...investorForm.banks, { id: newId("BK"), bankName: "", account: "", maskedAccount: "" }] })}>Add bank account</button>
+            {ipos.length > 0 && (
+              <div className="eligibility-block">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div className="field-label" style={{ margin: 0 }}>Special quota eligibility (optional)</div>
+                  {ipos.length > 0 && (
+                    <button type="button" className="btn btn-sm" onClick={() => setShowAllEligibility((v) => !v)}>
+                      {showAllEligibility ? "Show fewer" : `Show all (${ipos.length})`}
+                    </button>
+                  )}
+                </div>
+                {(["shareholder", "employee", "policyholder"] as const).map((q) => {
+                  const key = q === "shareholder" ? "shareholderIpos" : q === "employee" ? "employeeIpos" : "policyholderIpos";
+                  const selected = investorForm[key];
+                  const visible = showAllEligibility
+                    ? ipos
+                    : ipos.filter((ipo) => ipo.status === "open" || ipo.quotas[q].enabled || selected.includes(ipo.id));
+                  return (
+                    <div key={q}>
+                      <div className="field-label">{q[0]!.toUpperCase() + q.slice(1)} eligibility{selected.length > 0 ? ` (${selected.length} selected)` : ""}</div>
+                      {visible.length === 0 ? (
+                        <div style={{ fontSize: 12, color: "#64748B" }}>No open IPOs. Tap "Show all" to pick an older IPO.</div>
+                      ) : (
+                        <div className="pill-row pill-row-wrap">
+                          {visible.map((ipo) => {
+                            const on = selected.includes(ipo.id);
+                            return (
+                              <button key={ipo.id} type="button" className={`pill ${on ? "active" : ""}`} onClick={() => {
+                                const next = on ? selected.filter((x) => x !== ipo.id) : [...selected, ipo.id];
+                                setInvestorForm({ ...investorForm, [key]: next });
+                              }}>{ipo.name}</button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            ))}
+            )}
             {investorFormError && <div className="inline-error" role="alert">{investorFormError}</div>}
-            <button className="btn btn-primary" onClick={() => void saveInvestorForm()}>Save investor</button>
-            <button className="btn" onClick={() => setInvestorForm(null)}>Cancel</button>
+            <button className="btn btn-primary" onClick={() => void saveInvestorForm()}>{investorSaveProblem(investorForm) ?? "Save investor"}</button>
+            <button className="btn" onClick={closeInvestorForm}>Cancel</button>
           </div>
         </div>
       )}
@@ -4140,7 +4513,7 @@ export default function App({ clock }: AppProps = {}) {
               <label key={q} className="check-line">
                 <input type="checkbox" checked={ipoForm[q]} onChange={(e) => setIpoForm({ ...ipoForm, [q]: e.target.checked })} />
                 {q[0]!.toUpperCase() + q.slice(1)}
-                <input className="search-input" style={{ maxWidth: 110 }} value={q === "employee" ? ipoForm.employeeDiscRs : q === "shareholder" ? ipoForm.shareholderDiscRs : ipoForm.policyholderDiscRs} onChange={(e) => setIpoForm({ ...ipoForm, [q === "employee" ? "employeeDiscRs" : q === "shareholder" ? "shareholderDiscRs" : "policyholderDiscRs"]: e.target.value })} placeholder="Discount ₹" />
+                <input className="search-input quota-discount-input" value={q === "employee" ? ipoForm.employeeDiscRs : q === "shareholder" ? ipoForm.shareholderDiscRs : ipoForm.policyholderDiscRs} onChange={(e) => setIpoForm({ ...ipoForm, [q === "employee" ? "employeeDiscRs" : q === "shareholder" ? "shareholderDiscRs" : "policyholderDiscRs"]: e.target.value })} placeholder="Discount ₹" />
               </label>
             ))}
             {ipoFormError && <div className="inline-error" role="alert">{ipoFormError}</div>}
@@ -4181,18 +4554,37 @@ export default function App({ clock }: AppProps = {}) {
       })()}
 
       {manualAllotAppId && (
-        <div className="sheet-backdrop" onClick={() => setManualAllotAppId(null)}>
-          <div className="sheet-panel form-stack" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-backdrop" onClick={closeManualAllotment}>
+          <div className="sheet-panel form-stack" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Manual allotment entry">
             <div className="sheet-title">Manual allotment entry</div>
-            <div className="pill-row">
+            {(() => {
+              const app = engine.applications.get(manualAllotAppId);
+              return app ? (
+                <div style={{ fontSize: 12, color: "#64748B" }}>
+                  {app.snapshot.investorFullName} · {app.category.toUpperCase()} · Applied {app.snapshot.sharesApplied} shares · currently {formatAllotmentLabel(app.allotmentStatus)}
+                </div>
+              ) : null;
+            })()}
+            <div className="pill-row pill-row-wrap">
               {(["allotted", "partial", "not_allotted"] as AllotmentStatus[]).map((st) => (
-                <button key={st} className={`pill ${manualAllotStatus === st ? "active" : ""}`} onClick={() => setManualAllotStatus(st)}>{formatAllotmentLabel(st)}</button>
+                <button key={st} type="button" className={`pill ${manualAllotStatus === st ? "active" : ""}`} onClick={() => { setManualAllotStatus(st); setManualAllotError(null); }}>{formatAllotmentLabel(st)}</button>
               ))}
             </div>
             <label className="field-label">Allotted shares</label>
-            <input className="search-input" value={manualAllotShares} onChange={(e) => setManualAllotShares(e.target.value)} />
+            <input
+              className="search-input"
+              aria-label="Allotted shares"
+              inputMode="numeric"
+              value={manualAllotStatus === "not_allotted" ? "0" : manualAllotShares}
+              disabled={manualAllotStatus === "not_allotted"}
+              onChange={(e) => { setManualAllotShares(e.target.value); setManualAllotError(null); }}
+            />
+            {manualAllotStatus === "not_allotted" && (
+              <div style={{ fontSize: 12, color: "#64748B" }}>Not allotted always records 0 shares.</div>
+            )}
+            {manualAllotError && <div className="inline-error" role="alert">{manualAllotError}</div>}
             <button className="btn btn-primary" onClick={recordManualAllotment}>Save allotment</button>
-            <button className="btn" onClick={() => setManualAllotAppId(null)}>Cancel</button>
+            <button className="btn" onClick={closeManualAllotment}>Cancel</button>
           </div>
         </div>
       )}
@@ -4398,8 +4790,8 @@ export default function App({ clock }: AppProps = {}) {
                     const app = engine.createApplication({
                       ipoId: activeIpo.id,
                       investorId: inv.id,
-                      dematId: inv.defaultDematId,
-                      bankId: inv.defaultBankId,
+                      dematId: effectiveDefaultDematId(inv),
+                      bankId: effectiveDefaultBankId(inv),
                       category: draftCategory,
                       lots,
                       timestamp: nowIso(),

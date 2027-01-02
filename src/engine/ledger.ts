@@ -26,6 +26,7 @@ import {
   safeMultiply,
 } from "./types";
 import { validateBackupSnapshot } from "./backup-validator";
+import { repairBlankInvestorRows } from "./investorRows";
 import {
   assertCapitalEventAllowedOnState,
   assertRestoredLedgerObeysEngineRules,
@@ -1124,6 +1125,9 @@ export class CapitalLedgerEngine {
     const clean = validateBackupSnapshot(raw);
     // All checks passed on temporary structures: swap in the validated clone.
     this.ipos = new Map(clean.ipos.map((i) => [i.id, i]));
+    // Blank-row repair: silently drop Demat / bank rows saved blank by mistake (never rows with
+    // real data, rows used by applications, or an investor's last remaining row).
+    repairBlankInvestorRows(clean.investors, clean.applications);
     this.investors = new Map(clean.investors.map((i) => [i.id, i]));
     this.applications = new Map(clean.applications.map((a) => [a.id, a]));
     this.capitalEvents = clean.capitalEvents;

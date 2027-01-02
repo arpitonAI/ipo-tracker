@@ -8,6 +8,8 @@
  * in production UI and in behavioral integration tests.
  */
 import type { CapitalLedgerEngine } from "../engine/ledger";
+import { checkPan } from "../engine/idFormats";
+import { duplicatePanMessage, findDuplicateInvestorPan } from "../engine/investorRows";
 import { decryptBackup } from "../engine/backup";
 import type { InvestorAccount, PanVault } from "../engine/types";
 import {
@@ -299,7 +301,7 @@ export async function runAppSaveInvestorPanFlow(params: {
     if (!isValidPan(pan)) {
       return {
         ok: false,
-        error: "PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).",
+        error: "PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCPE1234F).",
       };
     }
     if (params.currentSyncPassphrase.length < params.minPassphraseLength) {
@@ -460,4 +462,69 @@ export function runAppMigrateV1LocalFlow(params: {
     warningsCount: res.warnings.length,
     migrationResult: res,
   };
+}
+
+/** Hard error for a PAN that already belongs to another investor. Never a confirmable warning. */
+export class DuplicatePanError extends Error {
+  constructor(ownerName: string) {
+    super(duplicatePanMessage(ownerName));
+    this.name = "DuplicatePanError";
+  }
+}
+
+/** Single-PAN validation and save used by App.handleSaveSinglePan and by the checker UI tests. */
+export async function runAppSaveSinglePanFlow(params: {
+  investorId: string;
+  pan: string;
+  opts?: { confirmMismatch?: boolean };
+  engine: CapitalLedgerEngine;
+  getCurrentSyncPassphrase: () => string;
+  minPassphraseLength: number;
+  /** Resolves true only when the encrypted local save succeeded. */
+  onCommitLocalMutation: () => Promise<boolean> | boolean;
+  onSaved?: () => void;
+  onRollback?: () => void;
+}): Promise<void> {
+  const { investorId, opts, engine, minPassphraseLength } = params;
+  const target = engine.investors.get(investorId);
+  const pc = checkPan(params.pan, target?.entityType);
+  if (pc.kind !== "valid") {
+    throw new Error(pc.kind === "invalid" ? pc.error : "Enter the PAN.");
+  }
+  const pan = pc.pan;
+  // A duplicate can never be saved, so report it before asking the user to confirm a mismatch.
+  const clash = findDuplicateInvestorPan(pan, engine.investors.values(), engine.panVault, investorId);
+  if (clash) {
+    throw new DuplicatePanError(clash.fullName);
+  }
+  if (pc.mismatchWarning && !opts?.confirmMismatch) {
+    // The checker shows this warning with a "Save anyway" button and retries with confirmMismatch.
+    throw new Error("PAN_ENTITY_MISMATCH: " + pc.mismatchWarning);
+  }
+  if (params.getCurrentSyncPassphrase().length < minPassphraseLength) {
+    throw new Error("Set a vault passphrase (min " + minPassphraseLength + " chars) before saving PANs.");
+  }
+  const before = target
+    ? { maskedPan: target.maskedPan, panHash: target.panHash, vaultPan: engine.panVault.get(investorId) }
+    : null;
+  engine.setInvestorPan(investorId, pan);
+  let persisted = false;
+  try {
+    persisted = (await params.onCommitLocalMutation()) === true;
+  } catch {
+    persisted = false;
+  }
+  if (!persisted) {
+    // Roll the in-memory PAN back so a failed save is not left looking saved, and can be retried.
+    const current = engine.investors.get(investorId);
+    if (before && current) {
+      current.maskedPan = before.maskedPan;
+      current.panHash = before.panHash;
+      if (before.vaultPan === undefined) engine.removeInvestorPan(investorId);
+      else engine.panVault.set(investorId, before.vaultPan);
+    }
+    params.onRollback?.();
+    throw new Error("Could not save the PAN on this device. Nothing was changed. Try again.");
+  }
+  params.onSaved?.();
 }

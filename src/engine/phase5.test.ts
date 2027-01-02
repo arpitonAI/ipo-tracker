@@ -1391,7 +1391,7 @@ describe("Phase 5 Pass 5 Locked-Vault Edit Gate", () => {
       "const recordManualAllotment = () => {",
       "const importPublishedAllotments = async (ipoId: string) => {",
       "const handleSetVaultPassphrase = async (passphrase: string) => {",
-      "const handleSaveSinglePan = async (investorId: string, pan: string) => {",
+      "const handleSaveSinglePan = async (investorId: string, pan: string, opts?: { confirmMismatch?: boolean }) => {",
       "const handleRecoverV1Pans = async (v1PasscodeOverride?: string): Promise<string> => {",
       "const handleImportV1Cloud = async () => {",
     ]) {
