@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { isValidPan, normalizePan } from "../engine/hash";
+import { checkPan, cleanPanInput } from "../engine/idFormats";
 import type {
   ApplicationRecord,
   InvestorAccount,
@@ -112,7 +113,7 @@ export interface AllotmentCheckerSheetProps {
   getIdToken: () => Promise<string>;
   onSignIn: () => Promise<void>;
   onSetVaultPassphrase: (passphrase: string) => Promise<void>;
-  onSaveSinglePan: (investorId: string, pan: string) => Promise<void>;
+  onSaveSinglePan: (investorId: string, pan: string, opts?: { confirmMismatch?: boolean }) => Promise<void>;
   onRecoverV1Pans: (v1CloudPasscode?: string) => Promise<string>;
   onSaveRegistrarOverride: (ipoId: string, override: IpoRegistrarOverride | undefined) => void;
   onApplyPreview: (params: {
@@ -200,6 +201,8 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
   const [passErr, setPassErr] = useState("");
   const [savePansExpanded, setSavePansExpanded] = useState(false);
   const [panDrafts, setPanDrafts] = useState<Record<string, string>>({});
+  const [panMismatchPending, setPanMismatchPending] = useState<Record<string, boolean>>({});
+  const [panRowError, setPanRowError] = useState<Record<string, string>>({});
   const [showV1Passcode, setShowV1Passcode] = useState(false);
   const [v1Passcode, setV1Passcode] = useState("");
   const [recoveryMsg, setRecoveryMsg] = useState("");
@@ -827,19 +830,22 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
         missingPanInvestors.map((inv) => {
           const val = panDrafts[inv.id] ?? "";
           return (
-            <div key={inv.id} style={{ display: "flex", gap: 6, alignItems: "center" }}>
+            <div key={inv.id} className="pan-entry-row">
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 12, fontWeight: 600, color: "#0F172A" }}>{inv.fullName}</div>
                 <input
                   type="text"
                   className="search-input"
                   value={val}
-                  maxLength={10}
+                  maxLength={20}
                   autoCapitalize="characters"
+                  aria-label={`PAN for ${inv.fullName}`}
                   placeholder={inv.maskedPan || "ABCDE1234F"}
-                  onChange={(e) =>
-                    setPanDrafts((prev) => ({ ...prev, [inv.id]: e.target.value.toUpperCase() }))
-                  }
+                  onChange={(e) => {
+                    setPanMismatchPending((prev) => ({ ...prev, [inv.id]: false }));
+                    setPanDrafts((prev) => ({ ...prev, [inv.id]: cleanPanInput(e.target.value) }));
+                  }}
                   style={{ marginTop: 4 }}
                 />
               </div>
@@ -851,6 +857,7 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                 onClick={async () => {
                   setBusySetup(true);
                   setErrorMsg("");
+                  setPanRowError((prev) => ({ ...prev, [inv.id]: "" }));
                   try {
                     await onSaveSinglePan(inv.id, normalizePan(val));
                     setPanDrafts((prev) => {
@@ -858,8 +865,15 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                       delete next[inv.id];
                       return next;
                     });
+                    setPanMismatchPending((prev) => ({ ...prev, [inv.id]: false }));
                   } catch (err: unknown) {
-                    setErrorMsg(err instanceof Error ? err.message : "Failed to save PAN.");
+                    const msg = err instanceof Error ? err.message : "Failed to save PAN.";
+                    if (msg.startsWith("PAN_ENTITY_MISMATCH: ")) {
+                      setPanMismatchPending((prev) => ({ ...prev, [inv.id]: true }));
+                      setPanRowError((prev) => ({ ...prev, [inv.id]: msg.slice("PAN_ENTITY_MISMATCH: ".length) }));
+                    } else {
+                      setPanRowError((prev) => ({ ...prev, [inv.id]: msg }));
+                    }
                   } finally {
                     setBusySetup(false);
                   }
@@ -867,6 +881,45 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
               >
                 Save
               </button>
+            </div>
+            {(() => {
+              const pc = checkPan(val, inv.entityType);
+              if (pc.kind === "invalid") return <div className="field-error" role="alert">{pc.error}</div>;
+              if (panRowError[inv.id] && panMismatchPending[inv.id]) {
+                return (
+                  <div className="field-warning" role="alert">
+                    <div>{panRowError[inv.id]}</div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busySetup}
+                      onClick={async () => {
+                        setBusySetup(true);
+                        try {
+                          await onSaveSinglePan(inv.id, normalizePan(val), { confirmMismatch: true });
+                          setPanDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[inv.id];
+                            return next;
+                          });
+                          setPanMismatchPending((prev) => ({ ...prev, [inv.id]: false }));
+                          setPanRowError((prev) => ({ ...prev, [inv.id]: "" }));
+                        } catch (err: unknown) {
+                          setPanRowError((prev) => ({ ...prev, [inv.id]: err instanceof Error ? err.message : "Failed to save PAN." }));
+                        } finally {
+                          setBusySetup(false);
+                        }
+                      }}
+                    >
+                      Confirm: save this PAN anyway
+                    </button>
+                  </div>
+                );
+              }
+              if (panRowError[inv.id]) return <div className="field-error" role="alert">{panRowError[inv.id]}</div>;
+              if (pc.kind === "valid" && pc.mismatchWarning) return <div className="field-warning">{pc.mismatchWarning}</div>;
+              return null;
+            })()}
             </div>
           );
         })

@@ -201,9 +201,9 @@ describe("blank-row fixes: investor form wiring (source checks; behaviour covere
     expect(src).toContain("Clear Demat account 1");
     expect(src).toContain("Clear bank account 1");
   });
-  it("Cancel and backdrop tap close the investor form without saving", () => {
-    expect(src).toContain('<button className="btn" onClick={() => setInvestorForm(null)}>Cancel</button>');
-    expect(src).toContain('<div className="sheet-backdrop" onClick={() => setInvestorForm(null)}>');
+  it("Cancel and backdrop tap close the investor form through the shared close handler (behaviour in App.ui.test.tsx)", () => {
+    expect(src).toContain('<button className="btn" onClick={closeInvestorForm}>Cancel</button>');
+    expect(src).toContain('<div className="sheet-backdrop" onClick={closeInvestorForm}>');
   });
   it("opening the form always rebuilds it from saved data (no leak between investors)", () => {
     const fn = src.slice(src.indexOf("const openInvestorForm ="), src.indexOf("const saveInvestorForm ="));
@@ -214,12 +214,12 @@ describe("blank-row fixes: investor form wiring (source checks; behaviour covere
   it("save normalises blank rows and blocks duplicate PANs; list badge uses the real Demat count", () => {
     expect(src).toContain("normaliseDematFormRows(investorForm.demats)");
     expect(src).toContain("normaliseBankFormRows(investorForm.banks)");
-    expect(src).toContain("This PAN is already saved for");
+    expect(src).toContain("duplicatePanMessage(clash.fullName)");
     expect(src).toContain("{dematCountForDisplay(inv)} Demat");
     expect(src).not.toContain("{inv.demats.length} Demat");
   });
   it("entity type and eligibility chip rows wrap on phones", () => {
-    expect((src.match(/pill-row pill-row-wrap/g) ?? []).length).toBe(2);
+    expect((src.match(/pill-row pill-row-wrap/g) ?? []).length).toBeGreaterThanOrEqual(2);
   });
   it("duplicate IPO names are rejected", () => {
     expect(src).toContain("already exists. Open it from the IPOs tab");

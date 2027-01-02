@@ -940,3 +940,54 @@ body {
 }
 /* Chip rows in forms wrap so every option is visible on a 360px phone (no hidden sideways scroll) */
 .pill-row.pill-row-wrap { flex-wrap: wrap; overflow-x: visible; }
+
+/* Pass 2: scrollable flex-column sheets/drawers must never squash their children (pills, rows, lists). */
+.sheet-panel > *,
+.drawer-panel > *,
+.narada-body > * {
+  flex-shrink: 0;
+}
+
+/* Pass 2: each Demat / bank entry is its own labelled mini-card with full-width inputs. */
+.account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 12px;
+  padding: 10px;
+  min-width: 0;
+}
+.account-card .search-input { width: 100%; min-width: 0; }
+.account-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+}
+.account-card-title { font-size: 13px; font-weight: 700; color: #334155; }
+.account-card .row-remove {
+  width: auto;
+  min-width: 44px;
+  min-height: 40px;
+  padding: 0 12px;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.account-card .row-remove.row-clear {
+  border-color: #CBD5E1;
+  background: #F1F5F9;
+  color: #475569;
+}
+.eligibility-block { display: flex; flex-direction: column; gap: 8px; }
+.search-input:disabled { background: #F1F5F9; color: #64748B; }
+
+/* Pass 2 item 16: inline format errors, warnings and depository hints under ID fields. */
+.field-error { font-size: 12px; color: #B91C1C; background: #FEF2F2; border: 1px solid #FECACA; border-radius: 8px; padding: 6px 8px; }
+.field-warning { font-size: 12px; color: #92400E; background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 8px; padding: 6px 8px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.field-hint { font-size: 12px; color: #0F766E; display: flex; align-items: center; gap: 6px; }
+.depository-badge { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: #0F766E; background: #CCFBF1; border-radius: 6px; padding: 1px 6px; }
+.pan-entry-row { display: flex; flex-direction: column; gap: 4px; }
