@@ -2,7 +2,7 @@
 // (e.g. tapping "Add Demat account") are never saved, counted, displayed, or used as defaults.
 import type { ApplicationRecord, BankAccount, DematAccount, InvestorAccount } from "./types";
 import { normalizePan, PAN_REGEX, sha256HexSync } from "./hash";
-import { checkDematId, normaliseBankAccountInput, normaliseDematInput } from "./idFormats";
+import { checkBankAccount, checkDematId, normaliseBankAccountInput, normaliseDematInput } from "./idFormats";
 
 export const DEFAULT_BROKER_LABEL = "Primary Broker";
 export const DEFAULT_BANK_LABEL = "Primary Bank";
@@ -164,9 +164,13 @@ export function normaliseDematFormRows(rows: DematFormRow[], opts: NormaliseOpti
 /**
  * Normalises bank form rows for saving. Same keep rules as normaliseDematFormRows (Pass 3 E / H).
  * Pass 3 G: a typed bank entry that is not 9-18 digits is saved (after the user's confirmation in
- * the form), masked to its last 4 letters/digits; it is never rejected or silently blanked.
+ * the form), masked to its last 4 letters/digits. An entry with no letters or digits is rejected.
  */
 export function normaliseBankFormRows(rows: BankFormRow[], opts: NormaliseOptions = {}): NormaliseResult<BankAccount> {
+  for (let i = 0; i < rows.length; i++) {
+    const bc = checkBankAccount(rows[i]!.account);
+    if (bc.kind === "invalid") return { ok: false, error: `Bank account ${i + 1}: ${bc.error}` };
+  }
   const anyReal = rows.some((b) => !isBlankBankFormRow(b));
   let kept: BankFormRow[];
   if (anyReal) {

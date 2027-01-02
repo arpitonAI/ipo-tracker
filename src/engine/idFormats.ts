@@ -94,12 +94,21 @@ export function normaliseDematInput(raw: string): string {
 
 export const DEMAT_FORMAT_HINT = "NSDL: IN + 14 digits (e.g. IN30012312345678) · CDSL: 16 digits (e.g. 1201230012345678)";
 
+export const ACCOUNT_NUMBER_REQUIRED = "Enter the account number";
+
+/** A typed entry with no English letter or digit (e.g. "----", "@@@@"). Whitespace alone stays blank. */
+export function isSymbolOnlyAccountInput(raw: string): boolean {
+  const v = String(raw ?? "").trim();
+  return v.length > 0 && !/[A-Za-z0-9]/.test(v);
+}
+
 export type DematCheck =
   | { kind: "empty" }
   | { kind: "invalid"; error: string }
   | { kind: "valid"; id: string; depository: Depository };
 
 export function checkDematId(raw: string): DematCheck {
+  if (isSymbolOnlyAccountInput(raw)) return { kind: "invalid", error: ACCOUNT_NUMBER_REQUIRED };
   const id = normaliseDematInput(raw);
   if (!id) return { kind: "empty" };
   if (/^IN[0-9]{14}$/.test(id)) return { kind: "valid", id, depository: "NSDL" };
@@ -121,6 +130,7 @@ export function normaliseBankAccountInput(raw: string): string {
 /**
  * Pass 3 G (decision recorded in the pass 3 audit):
  * - 9-18 digits: accepted silently.
+ * - an entry containing no letters or digits (e.g. "----", "@@@@") is invalid and blocks saving.
  * - any other non-empty entry (alphanumeric, shorter, longer, UPI-style): NOT blocked. It returns a
  *   confirmable warning; the user confirms once ("Save anyway") with the same pattern as the PAN
  *   mismatch warning. No separate UPI field is added.
@@ -131,10 +141,12 @@ export const BANK_FORMAT_WARNING =
 
 export type BankAccountCheck =
   | { kind: "empty" }
+  | { kind: "invalid"; error: string }
   | { kind: "warning"; account: string; warning: string }
   | { kind: "valid"; account: string };
 
 export function checkBankAccount(raw: string): BankAccountCheck {
+  if (isSymbolOnlyAccountInput(raw)) return { kind: "invalid", error: ACCOUNT_NUMBER_REQUIRED };
   const account = normaliseBankAccountInput(raw);
   if (!account) return { kind: "empty" };
   if (/^[0-9]{9,18}$/.test(account)) return { kind: "valid", account };

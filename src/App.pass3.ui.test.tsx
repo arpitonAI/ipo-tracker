@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 // Pass 3: real UI tests (render, click, type). SYNTHETIC data only.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 import App from "./App";
 import { AllotmentCheckerSheet } from "./components/AllotmentCheckerSheet";
 import { CapitalLedgerEngine } from "./engine/ledger";
 import { sha256HexSync } from "./engine/hash";
-import { checkPan } from "./engine/idFormats";
-import { duplicatePanMessage, findDuplicateInvestorPan } from "./engine/investorRows";
+import { runAppSaveSinglePanFlow } from "./services/appVaultFlows";
+import { MIN_PASSPHRASE_LENGTH } from "./engine/backup";
 import { LAKH_2, LAKH_5 } from "./engine/types";
 import type { InvestorAccount, IpoRecord } from "./engine/types";
 import { encryptSnapshotForLocalCache, markLocalDeviceKeyPayload, LOCAL_VAULT_KEY_STORAGE } from "./services/localState";
@@ -271,10 +271,10 @@ describe("pass 3 UI: referenced blank row and legacy rows", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Checker single-PAN save flow (real component render). The save handler mirrors
-// App.handleSaveSinglePan and uses the same shared validators.
+// Checker single-PAN save flow (real component render). The save handler calls the same shared
+// flow as App.handleSaveSinglePan.
 // ---------------------------------------------------------------------------
-function CheckerHarness() {
+function CheckerHarness({ onEngine }: { onEngine?: (e: CapitalLedgerEngine) => void }) {
   const engineRef = useRef<CapitalLedgerEngine | null>(null);
   if (!engineRef.current) {
     const e = new CapitalLedgerEngine();
@@ -289,15 +289,18 @@ function CheckerHarness() {
   const engine = engineRef.current;
   const [, force] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
+  onEngine?.(engine);
   const save = async (investorId: string, pan: string, opts?: { confirmMismatch?: boolean }) => {
-    const target = engine.investors.get(investorId);
-    const pc = checkPan(pan, target?.entityType);
-    if (pc.kind !== "valid") throw new Error(pc.kind === "invalid" ? pc.error : "Enter the PAN.");
-    if (pc.mismatchWarning && !opts?.confirmMismatch) throw new Error("PAN_ENTITY_MISMATCH: " + pc.mismatchWarning);
-    const clash = findDuplicateInvestorPan(pc.pan, engine.investors.values(), engine.panVault, investorId);
-    if (clash) throw new Error(duplicatePanMessage(clash.fullName));
-    engine.setInvestorPan(investorId, pc.pan);
-    force((n) => n + 1);
+    await runAppSaveSinglePanFlow({
+      investorId,
+      pan,
+      opts,
+      engine,
+      getCurrentSyncPassphrase: () => "SyntheticVault#2026",
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      onCommitLocalMutation: () => force((n) => n + 1),
+      waitForPersist: async () => {},
+    });
   };
   return (
     <AllotmentCheckerSheet
@@ -307,7 +310,7 @@ function CheckerHarness() {
       panVault={new Map(engine.panVault)}
       signedIn
       hasPassphrase
-      minPassphraseLength={8}
+      minPassphraseLength={MIN_PASSPHRASE_LENGTH}
       getIdToken={async () => "synthetic"}
       onSignIn={async () => {}}
       onSetVaultPassphrase={async () => {}}
@@ -377,5 +380,86 @@ describe("pass 3 I: checker single-PAN save flow (real UI)", () => {
     await user.click(within(rowFor("Huf Newbie Test")).getByRole("button", { name: "Save" }));
     await user.click(await within(rowFor("Huf Newbie Test")).findByRole("button", { name: "Confirm: save this PAN anyway" }));
     await waitFor(() => expect(screen.queryByLabelText("PAN for Huf Newbie Test")).toBeNull());
+  });
+});
+
+describe("pass 3b: duplicate + mismatch PAN and symbol-only accounts", () => {
+  it("checker shows a mismatching duplicate as a red error, without offering confirmation", async () => {
+    const user = userEvent.setup();
+    let engine!: CapitalLedgerEngine;
+    render(<CheckerHarness onEngine={(e) => { engine = e; }} />);
+    await user.click(await screen.findByRole("button", { name: /missing PAN/ }));
+    const input = await screen.findByLabelText("PAN for Huf Newbie Test");
+    const row = () => screen.getByLabelText("PAN for Huf Newbie Test").closest(".pan-entry-row") as HTMLElement;
+    await user.type(input, "AAAPA0001A");
+    await user.click(within(row()).getByRole("button", { name: "Save" }));
+    const err = await within(row()).findByText(/already saved for Owner Test/);
+    expect(err.classList.contains("field-error")).toBe(true);
+    expect(row().querySelector(".field-warning")).toBeNull();
+    expect(within(row()).queryByRole("button", { name: "Confirm: save this PAN anyway" })).toBeNull();
+    expect(engine.panVault.has("INV-HUF")).toBe(false);
+  });
+
+  it("checker clears a pending mismatch warning if the PAN becomes a duplicate before confirmation", async () => {
+    const user = userEvent.setup();
+    let engine!: CapitalLedgerEngine;
+    render(<CheckerHarness onEngine={(e) => { engine = e; }} />);
+    await user.click(await screen.findByRole("button", { name: /missing PAN/ }));
+    const input = await screen.findByLabelText("PAN for Huf Newbie Test");
+    const row = () => screen.getByLabelText("PAN for Huf Newbie Test").closest(".pan-entry-row") as HTMLElement;
+    await user.type(input, "HHHPA0004A");
+    await user.click(within(row()).getByRole("button", { name: "Save" }));
+    const confirm = await within(row()).findByRole("button", { name: "Confirm: save this PAN anyway" });
+    expect(confirm.closest(".field-warning")).not.toBeNull();
+    engine.setInvestorPan("INV-NEW", "HHHPA0004A");
+    await user.click(confirm);
+    const err = await within(row()).findByText(/already saved for Newbie Test/);
+    expect(err.classList.contains("field-error")).toBe(true);
+    expect(row().querySelector(".field-warning")).toBeNull();
+    expect(within(row()).queryByRole("button", { name: "Confirm: save this PAN anyway" })).toBeNull();
+    expect(engine.panVault.has("INV-HUF")).toBe(false);
+  });
+
+  it("investor form reports a mismatching duplicate on save and hides the mismatch confirmation", async () => {
+    await seed((e) => {
+      e.addInvestor(inv("INV-OWN", "Owner Test", { maskedPan: "XXXXX0001X", panHash: "pan-" + sha256HexSync("AAAPA0001A") }));
+      e.addInvestor(inv("INV-HUF", "Huf Test", { entityType: "huf" }));
+    });
+    const user = await start();
+    const s = await openEdit(user, "Huf Test");
+    await user.type(s.querySelector('input[aria-label="PAN"]') as HTMLInputElement, "AAAPA0001A");
+    await user.click(within(s).getByRole("button", { name: "Confirm the PAN / Entity type warning to save" }));
+    const err = await within(s).findByText(/already saved for Owner Test/);
+    expect(err.classList.contains("inline-error")).toBe(true);
+    expect(within(s).queryByRole("button", { name: "Confirm: save this PAN anyway" })).toBeNull();
+    expect(within(s).queryByText(/Entity type is HUF/)).toBeNull();
+    expect(within(s).getByRole("button", { name: "Fix the duplicate PAN before saving" })).toBeTruthy();
+  });
+
+  it.each([
+    ["Demat account 1 DP / client ID", "----", "Fix Demat 1 ID before saving", "1208160000000414"],
+    ["Demat account 1 DP / client ID", "@@@@", "Fix Demat 1 ID before saving", "1208160000000414"],
+    ["Bank account 1 number", "----", "Fix Bank 1 account number before saving", "50100123454102"],
+    ["Bank account 1 number", "@@@@", "Fix Bank 1 account number before saving", "50100123454102"],
+  ])("investor form blocks %s when it is %s and saves after correction", async (label, value, button, corrected) => {
+    await seed((e) => {
+      e.addInvestor(inv("INV-S", "Symbol Test"));
+    });
+    const user = await start();
+    const s = await openEdit(user, "Symbol Test");
+    const input = within(s).getByLabelText(label);
+    fireEvent.change(input, { target: { value } });
+    const err = within(s).getByText("Enter the account number");
+    expect(err.classList.contains("field-error")).toBe(true);
+    expect(within(s).queryByRole("button", { name: "Confirm: save this account anyway" })).toBeNull();
+    await user.click(within(s).getByRole("button", { name: button }));
+    expect(document.querySelector(".sheet-title")?.textContent).toBe("Edit investor / entity");
+    expect(within(s).getAllByText(/Enter the account number/).length).toBeGreaterThan(0);
+    expect(within(s).getByLabelText(label)).toBe(input);
+    expect((input as HTMLInputElement).value).toBe(value);
+    fireEvent.change(input, { target: { value: corrected } });
+    expect(within(s).queryByText("Enter the account number")).toBeNull();
+    await user.click(within(s).getByRole("button", { name: "Save investor" }));
+    await waitFor(() => expect(document.querySelector(".sheet-title")).toBeNull());
   });
 });

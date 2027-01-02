@@ -8,6 +8,8 @@
  * in production UI and in behavioral integration tests.
  */
 import type { CapitalLedgerEngine } from "../engine/ledger";
+import { checkPan } from "../engine/idFormats";
+import { duplicatePanMessage, findDuplicateInvestorPan } from "../engine/investorRows";
 import { decryptBackup } from "../engine/backup";
 import type { InvestorAccount, PanVault } from "../engine/types";
 import {
@@ -460,4 +462,49 @@ export function runAppMigrateV1LocalFlow(params: {
     warningsCount: res.warnings.length,
     migrationResult: res,
   };
+}
+
+/** Hard error for a PAN that already belongs to another investor. Never a confirmable warning. */
+export class DuplicatePanError extends Error {
+  constructor(ownerName: string) {
+    super(duplicatePanMessage(ownerName));
+    this.name = "DuplicatePanError";
+  }
+}
+
+/** Single-PAN validation and save used by App.handleSaveSinglePan and by the checker UI tests. */
+export async function runAppSaveSinglePanFlow(params: {
+  investorId: string;
+  pan: string;
+  opts?: { confirmMismatch?: boolean };
+  engine: CapitalLedgerEngine;
+  getCurrentSyncPassphrase: () => string;
+  minPassphraseLength: number;
+  onCommitLocalMutation: () => void;
+  waitForPersist: () => Promise<void> | void;
+  onSaved?: () => void;
+}): Promise<void> {
+  const { investorId, opts, engine, minPassphraseLength } = params;
+  const target = engine.investors.get(investorId);
+  const pc = checkPan(params.pan, target?.entityType);
+  if (pc.kind !== "valid") {
+    throw new Error(pc.kind === "invalid" ? pc.error : "Enter the PAN.");
+  }
+  const pan = pc.pan;
+  // A duplicate can never be saved, so report it before asking the user to confirm a mismatch.
+  const clash = findDuplicateInvestorPan(pan, engine.investors.values(), engine.panVault, investorId);
+  if (clash) {
+    throw new DuplicatePanError(clash.fullName);
+  }
+  if (pc.mismatchWarning && !opts?.confirmMismatch) {
+    // The checker shows this warning with a "Save anyway" button and retries with confirmMismatch.
+    throw new Error("PAN_ENTITY_MISMATCH: " + pc.mismatchWarning);
+  }
+  if (params.getCurrentSyncPassphrase().length < minPassphraseLength) {
+    throw new Error("Set a vault passphrase (min " + minPassphraseLength + " chars) before saving PANs.");
+  }
+  engine.setInvestorPan(investorId, pan);
+  params.onCommitLocalMutation();
+  await params.waitForPersist();
+  params.onSaved?.();
 }

@@ -134,6 +134,7 @@ import {
   runAppLocalRestoreFlow,
   runAppMigrateV1LocalFlow,
   runAppSaveInvestorPanFlow,
+  runAppSaveSinglePanFlow,
   runAppSetVaultPassphraseFlow,
 } from "./services/appVaultFlows";
 import {
@@ -3413,12 +3414,18 @@ export default function App({ clock }: AppProps = {}) {
     if (checkPan(form.pan, form.entityType).kind === "invalid") return "Fix the PAN before saving";
     const badDemat = form.demats.findIndex((d) => checkDematId(d.demat).kind === "invalid");
     if (badDemat >= 0) return `Fix Demat ${badDemat + 1} ID before saving`;
+    const badBank = form.banks.findIndex((b) => checkBankAccount(b.account).kind === "invalid");
+    if (badBank >= 0) return `Fix Bank ${badBank + 1} account number before saving`;
     const warnBank = form.banks.findIndex((b) => {
       const bc = checkBankAccount(b.account);
       return bc.kind === "warning" && bankWarningConfirmed[b.id] !== normaliseBankAccountInput(b.account);
     });
     if (warnBank >= 0) return `Confirm the Bank ${warnBank + 1} account warning to save`;
     const pc = checkPan(form.pan, form.entityType);
+    if (pc.kind === "valid" && investorFormError) {
+      const clash = findDuplicateInvestorPan(pc.pan, engine.investors.values(), engine.panVault, form.id);
+      if (clash && investorFormError === duplicatePanMessage(clash.fullName)) return "Fix the duplicate PAN before saving";
+    }
     if (pc.kind === "valid" && pc.mismatchWarning && panMismatchConfirmed !== `${pc.pan}|${form.entityType}`) return "Confirm the PAN / Entity type warning to save";
     return null;
   };
@@ -3481,6 +3488,14 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     const typedPan = panCheck.kind === "valid" ? panCheck.pan : "";
+    if (typedPan.length === 10) {
+      const clash = findDuplicateInvestorPan(typedPan, engine.investors.values(), engine.panVault, existing?.id);
+      if (clash) {
+        setPanMismatchConfirmed(null);
+        setInvestorFormError(duplicatePanMessage(clash.fullName));
+        return;
+      }
+    }
     if (panCheck.kind === "valid" && panCheck.mismatchWarning && panMismatchConfirmed !== `${typedPan}|${investorForm.entityType}`) {
       setInvestorFormError(panCheck.mismatchWarning);
       return;
@@ -3490,13 +3505,6 @@ export default function App({ clock }: AppProps = {}) {
       const bc = checkBankAccount(b.account);
       if (bc.kind === "warning" && bankWarningConfirmed[b.id] !== normaliseBankAccountInput(b.account)) {
         setInvestorFormError(`Bank account ${investorForm.banks.indexOf(b) + 1}: ${bc.warning}`);
-        return;
-      }
-    }
-    if (typedPan.length === 10) {
-      const clash = findDuplicateInvestorPan(typedPan, engine.investors.values(), engine.panVault, existing?.id);
-      if (clash) {
-        setInvestorFormError(duplicatePanMessage(clash.fullName));
         return;
       }
     }
@@ -3948,27 +3956,17 @@ export default function App({ clock }: AppProps = {}) {
 
   const handleSaveSinglePan = async (investorId: string, pan: string, opts?: { confirmMismatch?: boolean }) => {
     if (guardVaultLockedForEdits()) return;
-    const target = engine.investors.get(investorId);
-    const pc = checkPan(pan, target?.entityType);
-    if (pc.kind !== "valid") {
-      throw new Error(pc.kind === "invalid" ? pc.error : "Enter the PAN.");
-    }
-    pan = pc.pan;
-    if (pc.mismatchWarning && !opts?.confirmMismatch) {
-      // The checker shows this warning with a "Save anyway" button and retries with confirmMismatch.
-      throw new Error("PAN_ENTITY_MISMATCH: " + pc.mismatchWarning);
-    }
-    if (syncPassphraseRef.current.length < MIN_PASSPHRASE_LENGTH) {
-      throw new Error(`Set a vault passphrase (min ${MIN_PASSPHRASE_LENGTH} chars) before saving PANs.`);
-    }
-    const clash = findDuplicateInvestorPan(pan, engine.investors.values(), engine.panVault, investorId);
-    if (clash) {
-      throw new Error(duplicatePanMessage(clash.fullName));
-    }
-    engine.setInvestorPan(investorId, pan);
-    commitLocalMutation();
-    await persistChainRef.current;
-    notify("Saved PAN encrypted in vault");
+    await runAppSaveSinglePanFlow({
+      investorId,
+      pan,
+      opts,
+      engine,
+      getCurrentSyncPassphrase: () => syncPassphraseRef.current,
+      minPassphraseLength: MIN_PASSPHRASE_LENGTH,
+      onCommitLocalMutation: () => commitLocalMutation(),
+      waitForPersist: () => persistChainRef.current,
+      onSaved: () => notify("Saved PAN encrypted in vault"),
+    });
   };
 
   /**
@@ -4267,6 +4265,9 @@ export default function App({ clock }: AppProps = {}) {
               const pc = checkPan(investorForm.pan, investorForm.entityType);
               if (pc.kind === "invalid") return <div className="field-error" role="alert">{pc.error}</div>;
               if (pc.kind === "valid" && pc.mismatchWarning) {
+                // A duplicate reported by Save takes precedence; don't also ask to confirm the mismatch.
+                const clash = investorFormError ? findDuplicateInvestorPan(pc.pan, engine.investors.values(), engine.panVault, investorForm.id) : null;
+                if (clash && investorFormError === duplicatePanMessage(clash.fullName)) return null;
                 const key = `${pc.pan}|${investorForm.entityType}`;
                 return (
                   <div className="field-warning" role="alert">
@@ -4404,6 +4405,7 @@ export default function App({ clock }: AppProps = {}) {
                   )}
                   {(() => {
                     const bc = checkBankAccount(b.account);
+                    if (bc.kind === "invalid") return <div className="field-error" role="alert">{bc.error}</div>;
                     if (bc.kind !== "warning") return null;
                     const confirmed = bankWarningConfirmed[b.id] === normaliseBankAccountInput(b.account);
                     return (

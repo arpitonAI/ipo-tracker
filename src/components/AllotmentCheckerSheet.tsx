@@ -875,6 +875,9 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                       setPanMismatchPending((prev) => ({ ...prev, [inv.id]: true }));
                       setPanRowError((prev) => ({ ...prev, [inv.id]: msg.slice("PAN_ENTITY_MISMATCH: ".length) }));
                     } else {
+                      if (!msg.startsWith("PAN_ENTITY_MISMATCH: ")) {
+                        setPanMismatchPending((prev) => ({ ...prev, [inv.id]: false }));
+                      }
                       setPanRowError((prev) => ({ ...prev, [inv.id]: msg }));
                     }
                   } finally {
@@ -908,7 +911,11 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                           setPanMismatchPending((prev) => ({ ...prev, [inv.id]: false }));
                           setPanRowError((prev) => ({ ...prev, [inv.id]: "" }));
                         } catch (err: unknown) {
-                          setPanRowError((prev) => ({ ...prev, [inv.id]: err instanceof Error ? err.message : "Failed to save PAN." }));
+                          const msg = err instanceof Error ? err.message : "Failed to save PAN.";
+                          if (!msg.startsWith("PAN_ENTITY_MISMATCH: ")) {
+                            setPanMismatchPending((prev) => ({ ...prev, [inv.id]: false }));
+                          }
+                          setPanRowError((prev) => ({ ...prev, [inv.id]: msg }));
                         } finally {
                           setBusySetup(false);
                         }
