@@ -134,7 +134,7 @@ describe("blank-row fixes: Demat count badge", () => {
 });
 
 describe("blank-row fixes: repair already-saved data on load", () => {
-  it("drops saved blank Demat and bank rows, keeps real rows, and repoints defaults", () => {
+  it("Pass 3 H: keeps saved blank-looking Demat and bank rows (unverified), keeps real rows, and repoints defaults", () => {
     const inv = investor({
       demats: [blankDemat, investor().demats[0]!],
       banks: [blankBank, investor().banks[0]!],
@@ -142,10 +142,9 @@ describe("blank-row fixes: repair already-saved data on load", () => {
       defaultBankId: "BK-BLANK",
     });
     const removed = repairBlankInvestorRows([inv], []);
-    expect(removed).toBe(2);
-    expect(inv.demats.map((d) => d.id)).toEqual(["DM-1"]);
-    expect(inv.demats[0]!.isPrimary).toBe(true);
-    expect(inv.banks.map((b) => b.id)).toEqual(["BK-1"]);
+    expect(removed).toBe(0);
+    expect(inv.demats.map((d) => d.id)).toEqual(["DM-BLANK", "DM-1"]);
+    expect(inv.demats.filter((d) => d.isPrimary).map((d) => d.id)).toEqual(["DM-1"]);
     expect(inv.defaultDematId).toBe("DM-1");
     expect(inv.defaultBankId).toBe("BK-1");
   });
@@ -176,7 +175,9 @@ describe("blank-row fixes: repair already-saved data on load", () => {
     const snap = src.exportState();
     const dst = new CapitalLedgerEngine();
     dst.restoreState(JSON.parse(JSON.stringify(snap)));
-    expect(dst.investors.get("INV-T1")!.demats).toHaveLength(1);
+    // Pass 3 H: the blank-looking row is kept as unverified but not counted.
+    expect(dst.investors.get("INV-T1")!.demats).toHaveLength(2);
+    expect(dematCountForDisplay(dst.investors.get("INV-T1")!)).toBe(1);
     expect(dematCountForDisplay(dst.investors.get("INV-T1")!)).toBe(1);
     expect(dst.investors.get("INV-T2")!.demats).toHaveLength(2);
     // Round trip stays valid for the backup validator.
@@ -212,8 +213,8 @@ describe("blank-row fixes: investor form wiring (source checks; behaviour covere
     expect(fn).not.toContain("investorForm.");
   });
   it("save normalises blank rows and blocks duplicate PANs; list badge uses the real Demat count", () => {
-    expect(src).toContain("normaliseDematFormRows(investorForm.demats)");
-    expect(src).toContain("normaliseBankFormRows(investorForm.banks)");
+    expect(src).toContain("normaliseDematFormRows(investorForm.demats, { referencedIds: refs.demats })");
+    expect(src).toContain("normaliseBankFormRows(investorForm.banks, { referencedIds: refs.banks })");
     expect(src).toContain("duplicatePanMessage(clash.fullName)");
     expect(src).toContain("{dematCountForDisplay(inv)} Demat");
     expect(src).not.toContain("{inv.demats.length} Demat");

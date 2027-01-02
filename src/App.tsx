@@ -37,11 +37,12 @@ import {
   type V1Database,
 } from "./engine/migrate";
 import { normalizePan } from "./engine/hash";
-import { checkBankAccount, checkDematId, checkPan, cleanPanInput } from "./engine/idFormats";
+import { checkBankAccount, checkDematId, checkPan, cleanPanInput, normaliseBankAccountInput } from "./engine/idFormats";
 import {
   bankDisplayMask,
   bankDisplayName,
   dematCountForDisplay,
+  dematBrokerDisplayName,
   dematDisplayLabel,
   displayBanks,
   displayDemats,
@@ -58,6 +59,7 @@ import {
   isBlankSavedDemat,
   normaliseBankFormRows,
   normaliseDematFormRows,
+  panDisplayText,
   referencedAccountIds,
 } from "./engine/investorRows";
 import { AllotmentCheckerSheet, type CachedIpoAllotmentResult } from "./components/AllotmentCheckerSheet";
@@ -504,8 +506,8 @@ export default function App({ clock }: AppProps = {}) {
     fullName: string;
     entityType: InvestorEntityType;
     pan: string;
-    demats: Array<{ id: string; broker: string; demat: string; maskedDemat: string }>;
-    banks: Array<{ id: string; bankName: string; account: string; maskedAccount: string }>;
+    demats: Array<{ id: string; broker: string; demat: string; maskedDemat: string; savedUnverified?: boolean }>;
+    banks: Array<{ id: string; bankName: string; account: string; maskedAccount: string; savedUnverified?: boolean }>;
     shareholderIpos: string[];
     employeeIpos: string[];
     policyholderIpos: string[];
@@ -514,6 +516,8 @@ export default function App({ clock }: AppProps = {}) {
   };
   const [investorForm, setInvestorForm] = useState<InvestorForm | null>(null);
   const [investorFormError, setInvestorFormError] = useState<string | null>(null);
+  /** Pass 3 G: bank rows whose atypical account entry the user confirmed (row id -> normalised value). */
+  const [bankWarningConfirmed, setBankWarningConfirmed] = useState<Record<string, string>>({});
   const [revealIds, setRevealIds] = useState(false);
 
   type IpoForm = {
@@ -1963,7 +1967,7 @@ export default function App({ clock }: AppProps = {}) {
                         <div style={{ minWidth: 0 }}>
                           <div className="investor-name">{inv.fullName}</div>
                           <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                            {displayBanks(inv)[0] ? bankDisplayName(displayBanks(inv)[0]!) : "No bank saved"} · {displayDemats(inv)[0]?.broker || (displayDemats(inv)[0] ? "Demat" : "No Demat saved")} · {inv.maskedPan}
+                            {displayBanks(inv)[0] ? bankDisplayName(displayBanks(inv)[0]!) : "No bank saved"} · {displayDemats(inv)[0] ? dematBrokerDisplayName(displayDemats(inv)[0]!) : "No Demat saved"} · {panDisplayText(inv.maskedPan)}
                           </div>
                           {existingApps.length > 0 && (
                             <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 5 }}>
@@ -2479,7 +2483,7 @@ export default function App({ clock }: AppProps = {}) {
                   <div>
                     <div className="investor-name">{inv.fullName}</div>
                     <div style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                      {inv.entityType.toUpperCase()} · {revealIds ? inv.maskedPan : "PAN masked"} · {(() => {
+                      {inv.entityType.toUpperCase()} · {panDisplayText(inv.maskedPan, revealIds)} · {(() => {
                         // Bank name and mask always come from the same first real bank (default first).
                         const bank = displayBanks(inv)[0];
                         if (!bank) return "No bank saved";
@@ -3351,6 +3355,7 @@ export default function App({ clock }: AppProps = {}) {
     setInvestorPassphraseInput("");
     setShowAllEligibility(false);
     setPanMismatchConfirmed(null);
+    setBankWarningConfirmed({});
   };
 
   const openInvestorForm = (id: string | null) => {
@@ -3359,6 +3364,7 @@ export default function App({ clock }: AppProps = {}) {
     setInvestorPassphraseInput("");
     setShowAllEligibility(false);
     setPanMismatchConfirmed(null);
+    setBankWarningConfirmed({});
     if (!id) {
       setInvestorForm({
         id: null,
@@ -3380,13 +3386,20 @@ export default function App({ clock }: AppProps = {}) {
       fullName: inv.fullName,
       entityType: inv.entityType,
       pan: "",
+      // Pass 3 B: the default labels "Primary Broker" / "Primary Bank" are never shown as editable text.
+      // Pass 3 H: a saved blank-looking row keeps its saved mask and is marked savedUnverified so a
+      // later save keeps it (it may be an old short ID) unless the user removes it.
       demats: inv.demats.map((d) => {
-        const row = { id: d.id, broker: d.broker, demat: "", maskedDemat: d.maskedDemat };
-        return isBlankDematFormRow(row) ? { ...row, broker: "", maskedDemat: "" } : row;
+        const saved = { id: d.id, broker: d.broker, demat: "", maskedDemat: d.maskedDemat };
+        const blank = isBlankDematFormRow(saved);
+        const broker = d.broker.trim().toLowerCase() === "primary broker" ? "" : d.broker;
+        return { ...saved, broker, savedUnverified: blank };
       }),
       banks: inv.banks.map((b) => {
-        const row = { id: b.id, bankName: b.bankName, account: "", maskedAccount: b.maskedAccount };
-        return isBlankBankFormRow(row) ? { ...row, bankName: "", maskedAccount: "" } : row;
+        const saved = { id: b.id, bankName: b.bankName, account: "", maskedAccount: b.maskedAccount };
+        const blank = isBlankBankFormRow(saved);
+        const bankName = b.bankName.trim().toLowerCase() === "primary bank" ? "" : b.bankName;
+        return { ...saved, bankName, savedUnverified: blank };
       }),
       shareholderIpos: [...(inv.eligibleShareholderIpos ?? [])],
       employeeIpos: [...(inv.eligibleEmployeeIpos ?? [])],
@@ -3399,8 +3412,11 @@ export default function App({ clock }: AppProps = {}) {
     if (checkPan(form.pan, form.entityType).kind === "invalid") return "Fix the PAN before saving";
     const badDemat = form.demats.findIndex((d) => checkDematId(d.demat).kind === "invalid");
     if (badDemat >= 0) return `Fix Demat ${badDemat + 1} ID before saving`;
-    const badBank = form.banks.findIndex((b) => checkBankAccount(b.account).kind === "invalid");
-    if (badBank >= 0) return `Fix Bank ${badBank + 1} account number before saving`;
+    const warnBank = form.banks.findIndex((b) => {
+      const bc = checkBankAccount(b.account);
+      return bc.kind === "warning" && bankWarningConfirmed[b.id] !== normaliseBankAccountInput(b.account);
+    });
+    if (warnBank >= 0) return `Confirm the Bank ${warnBank + 1} account warning to save`;
     const pc = checkPan(form.pan, form.entityType);
     if (pc.kind === "valid" && pc.mismatchWarning && panMismatchConfirmed !== `${pc.pan}|${form.entityType}`) return "Confirm the PAN / Entity type warning to save";
     return null;
@@ -3415,14 +3431,16 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     const existing = investorForm.id ? engine.investors.get(investorForm.id) : undefined;
+    const refs = existing ? referencedAccountIds(existing.id, engine.applications.values()) : { demats: new Set<string>(), banks: new Set<string>() };
     // Blank-row fix: rows added by mistake and left empty are dropped here, duplicates are rejected,
     // and a Demat / bank still used by this investor's applications cannot be removed.
-    const dematRes = normaliseDematFormRows(investorForm.demats);
+    // Pass 3 E/H: referenced blank rows and saved unverified rows are kept (never counted as real).
+    const dematRes = normaliseDematFormRows(investorForm.demats, { referencedIds: refs.demats });
     if (!dematRes.ok) {
       setInvestorFormError(dematRes.error);
       return;
     }
-    const bankRes = normaliseBankFormRows(investorForm.banks);
+    const bankRes = normaliseBankFormRows(investorForm.banks, { referencedIds: refs.banks });
     if (!bankRes.ok) {
       setInvestorFormError(bankRes.error);
       return;
@@ -3430,15 +3448,14 @@ export default function App({ clock }: AppProps = {}) {
     const demats = dematRes.rows;
     const banks = bankRes.rows;
     if (existing) {
-      const refs = referencedAccountIds(existing.id, engine.applications.values());
       const missingDemat = existing.demats.find((d) => refs.demats.has(d.id) && !demats.some((x) => x.id === d.id));
       if (missingDemat) {
-        setInvestorFormError(`The Demat account "${missingDemat.broker}" is used by this investor's applications, so it cannot be removed.`);
+        setInvestorFormError(`The Demat account "${dematBrokerDisplayName(missingDemat)}" is used by this investor's applications, so it cannot be removed.`);
         return;
       }
       const missingBank = existing.banks.find((b) => refs.banks.has(b.id) && !banks.some((x) => x.id === b.id));
       if (missingBank) {
-        setInvestorFormError(`The bank account "${missingBank.bankName}" is used by this investor's applications, so it cannot be removed.`);
+        setInvestorFormError(`The bank account "${bankDisplayName(missingBank)}" is used by this investor's applications, so it cannot be removed.`);
         return;
       }
       // A referenced account must also not be blanked out (e.g. by clearing the only row's fields).
@@ -3446,14 +3463,14 @@ export default function App({ clock }: AppProps = {}) {
         (d) => refs.demats.has(d.id) && !isBlankSavedDemat(d) && demats.some((x) => x.id === d.id && isBlankSavedDemat(x))
       );
       if (blankedDemat) {
-        setInvestorFormError(`The Demat account "${blankedDemat.broker}" is used by this investor's applications, so it cannot be cleared.`);
+        setInvestorFormError(`The Demat account "${dematBrokerDisplayName(blankedDemat)}" is used by this investor's applications, so it cannot be cleared.`);
         return;
       }
       const blankedBank = existing.banks.find(
         (b) => refs.banks.has(b.id) && !isBlankSavedBank(b) && banks.some((x) => x.id === b.id && isBlankSavedBank(x))
       );
       if (blankedBank) {
-        setInvestorFormError(`The bank account "${blankedBank.bankName}" is used by this investor's applications, so it cannot be cleared.`);
+        setInvestorFormError(`The bank account "${bankDisplayName(blankedBank)}" is used by this investor's applications, so it cannot be cleared.`);
         return;
       }
     }
@@ -3466,6 +3483,14 @@ export default function App({ clock }: AppProps = {}) {
     if (panCheck.kind === "valid" && panCheck.mismatchWarning && panMismatchConfirmed !== `${typedPan}|${investorForm.entityType}`) {
       setInvestorFormError(panCheck.mismatchWarning);
       return;
+    }
+    // Pass 3 G: atypical bank entries need one explicit confirmation each.
+    for (const b of investorForm.banks) {
+      const bc = checkBankAccount(b.account);
+      if (bc.kind === "warning" && bankWarningConfirmed[b.id] !== normaliseBankAccountInput(b.account)) {
+        setInvestorFormError(`Bank account ${investorForm.banks.indexOf(b) + 1}: ${bc.warning}`);
+        return;
+      }
     }
     if (typedPan.length === 10) {
       const clash = findDuplicateInvestorPan(typedPan, engine.investors.values(), engine.panVault, existing?.id);
@@ -3527,13 +3552,15 @@ export default function App({ clock }: AppProps = {}) {
       return;
     }
     // Staged "Remove saved PAN" takes effect only now, on Save (and only if no replacement PAN was typed).
+    let removedPan = false;
     if (existing && investorForm.removeSavedPan && typedPan.length === 0 && engine.panVault.has(existing.id)) {
       engine.removeInvestorPan(existing.id);
       commitLocalMutation();
-      notify("Removed saved PAN from vault");
+      removedPan = true;
     }
     closeInvestorForm();
-    notify(existing ? `Updated ${name}` : `Added ${name}`);
+    // One combined message, so the removal notice is not immediately overwritten.
+    notify((existing ? `Updated ${name}` : `Added ${name}`) + (removedPan ? " · Removed saved PAN from vault" : ""));
   };
 
   const openIpoForm = (id: string | null) => {
@@ -4182,7 +4209,7 @@ export default function App({ clock }: AppProps = {}) {
             <input className="search-input" value={investorForm.fullName} onChange={(e) => setInvestorForm({ ...investorForm, fullName: e.target.value })} />
             <label className="field-label">Entity type</label>
             <div className="pill-row pill-row-wrap">
-              {(["individual", "huf", "partnership", "trust"] as InvestorEntityType[]).map((t) => (
+              {(["individual", "huf", "partnership", "trust", "corporate"] as InvestorEntityType[]).map((t) => (
                 <button key={t} className={`pill ${investorForm.entityType === t ? "active" : ""}`} onClick={() => setInvestorForm({ ...investorForm, entityType: t })}>
                   {t === "huf" ? "HUF" : t[0]!.toUpperCase() + t.slice(1)}
                 </button>
@@ -4229,9 +4256,11 @@ export default function App({ clock }: AppProps = {}) {
               value={investorForm.pan}
               onChange={(e) => {
                 setPanMismatchConfirmed(null);
-                setInvestorForm({ ...investorForm, pan: cleanPanInput(e.target.value) });
+                const pan = cleanPanInput(e.target.value);
+                // Typing a replacement PAN cancels a staged removal, so the banner disappears at once.
+                setInvestorForm({ ...investorForm, pan, removeSavedPan: pan.length > 0 ? false : investorForm.removeSavedPan });
               }}
-              placeholder={investorForm.id && engine.panVault.has(investorForm.id) ? "Enter new PAN to replace saved PAN" : "ABCDE1234F"}
+              placeholder={investorForm.id && engine.panVault.has(investorForm.id) ? "Enter new PAN to replace saved PAN" : "ABCPE1234F"}
             />
             {(() => {
               const pc = checkPan(investorForm.pan, investorForm.entityType);
@@ -4273,6 +4302,9 @@ export default function App({ clock }: AppProps = {}) {
                 <div key={d.id} className="account-card">
                   <div className="account-card-head">
                     <span className="account-card-title">Demat {i + 1}</span>
+                    {d.savedUnverified && isBlankDematFormRow(d) && (
+                      <span className="badge badge-amber account-unverified" style={{ fontSize: 11 }}>Unverified saved row · kept</span>
+                    )}
                     <button
                       type="button"
                       className={`row-remove ${sole ? "row-clear" : ""}`}
@@ -4304,7 +4336,7 @@ export default function App({ clock }: AppProps = {}) {
                     demats[i] = { ...d, broker: e.target.value };
                     setInvestorForm({ ...investorForm, demats });
                   }} />
-                  <input className="search-input" aria-label={`Demat account ${i + 1} DP / client ID`} placeholder={d.maskedDemat && !isBlankDematMask(d.maskedDemat) ? `Saved: ${d.maskedDemat} (type full ID to replace)` : "Demat / BO ID: IN + 14 digits (NSDL) or 16 digits (CDSL)"} value={d.demat} onChange={(e) => {
+                  <input className="search-input" aria-label={`Demat account ${i + 1} DP / client ID`} placeholder={d.maskedDemat && !isBlankDematMask(d.maskedDemat) ? `Saved: ${d.maskedDemat} (type full ID to replace)` : "NSDL (IN+14 digits) or CDSL (16 digits)"} value={d.demat} onChange={(e) => {
                     const demats = investorForm.demats.slice();
                     demats[i] = { ...d, demat: e.target.value };
                     setInvestorForm({ ...investorForm, demats });
@@ -4326,6 +4358,9 @@ export default function App({ clock }: AppProps = {}) {
                 <div key={b.id} className="account-card">
                   <div className="account-card-head">
                     <span className="account-card-title">Bank {i + 1}</span>
+                    {b.savedUnverified && isBlankBankFormRow(b) && (
+                      <span className="badge badge-amber account-unverified" style={{ fontSize: 11 }}>Unverified saved row · kept</span>
+                    )}
                     <button
                       type="button"
                       className={`row-remove ${sole ? "row-clear" : ""}`}
@@ -4362,8 +4397,27 @@ export default function App({ clock }: AppProps = {}) {
                   }} />
                   {(() => {
                     const bc = checkBankAccount(b.account);
-                    if (bc.kind === "invalid") return <div className="field-error" role="alert">{bc.error}</div>;
-                    return null;
+                    if (bc.kind !== "warning") return null;
+                    const confirmed = bankWarningConfirmed[b.id] === normaliseBankAccountInput(b.account);
+                    return (
+                      <div className="field-warning" role="alert">
+                        <div>{bc.warning}</div>
+                        {confirmed ? (
+                          <div style={{ fontWeight: 600 }}>Confirmed. Tap "Save investor" to save.</div>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setBankWarningConfirmed({ ...bankWarningConfirmed, [b.id]: normaliseBankAccountInput(b.account) });
+                              setInvestorFormError(null);
+                            }}
+                          >
+                            Confirm: save this account anyway
+                          </button>
+                        )}
+                      </div>
+                    );
                   })()}
                 </div>
               );

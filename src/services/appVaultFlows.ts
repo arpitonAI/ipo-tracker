@@ -299,7 +299,7 @@ export async function runAppSaveInvestorPanFlow(params: {
     if (!isValidPan(pan)) {
       return {
         ok: false,
-        error: "PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCDE1234F).",
+        error: "PAN must be 5 letters, 4 digits and 1 letter (e.g. ABCPE1234F).",
       };
     }
     if (params.currentSyncPassphrase.length < params.minPassphraseLength) {

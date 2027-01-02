@@ -61,7 +61,19 @@ export function checkPan(raw: string, entityType?: InvestorEntityType): PanCheck
     };
   }
   const letter = pan[3]!;
-  const holderType = PAN_HOLDER_TYPES[letter] ?? "unknown holder type";
+  // Pass 3 F: the 4th character must be one of the recognised PAN holder codes. An unrecognised
+  // code is a hard format error, never a confirmable mismatch warning.
+  if (!Object.prototype.hasOwnProperty.call(PAN_HOLDER_TYPES, letter)) {
+    return {
+      kind: "invalid",
+      error: `PAN 4th character "${letter}" is not a recognised holder type (P, H, F, T, C, A, B, L, J or G). Check the PAN.`,
+    };
+  }
+  // The 4-digit serial runs from 0001 to 9999; 0000 is never issued.
+  if (pan.slice(5, 9) === "0000") {
+    return { kind: "invalid", error: "PAN serial number cannot be 0000 (it runs from 0001 to 9999). Check the PAN." };
+  }
+  const holderType = PAN_HOLDER_TYPES[letter]!;
   let mismatchWarning: string | null = null;
   if (entityType && !(ENTITY_PAN_LETTERS[entityType] ?? []).includes(letter)) {
     mismatchWarning = `The 4th letter of this PAN is "${letter}" (${holderType}), but Entity type is ${ENTITY_LABELS[entityType]}. Check the PAN and Entity type, or confirm to save anyway.`;
@@ -106,21 +118,27 @@ export function normaliseBankAccountInput(raw: string): string {
   return String(raw ?? "").replace(/[\s\-\u2010-\u2015]/g, "");
 }
 
+/**
+ * Pass 3 G (decision recorded in the pass 3 audit):
+ * - 9-18 digits: accepted silently.
+ * - any other non-empty entry (alphanumeric, shorter, longer, UPI-style): NOT blocked. It returns a
+ *   confirmable warning; the user confirms once ("Save anyway") with the same pattern as the PAN
+ *   mismatch warning. No separate UPI field is added.
+ * - Already-saved values are never re-checked: the input is blank unless a replacement is typed.
+ */
+export const BANK_FORMAT_WARNING =
+  "This doesn't look like a typical Indian bank account number (9–18 digits). Save anyway?";
+
 export type BankAccountCheck =
   | { kind: "empty" }
-  | { kind: "invalid"; error: string }
+  | { kind: "warning"; account: string; warning: string }
   | { kind: "valid"; account: string };
 
 export function checkBankAccount(raw: string): BankAccountCheck {
   const account = normaliseBankAccountInput(raw);
   if (!account) return { kind: "empty" };
-  if (!/^[0-9]+$/.test(account)) {
-    return { kind: "invalid", error: "Bank account number must contain digits only (9 to 18 digits)." };
-  }
-  if (account.length < 9 || account.length > 18) {
-    return { kind: "invalid", error: `Bank account number must be 9 to 18 digits (${account.length} entered).` };
-  }
-  return { kind: "valid", account };
+  if (/^[0-9]{9,18}$/.test(account)) return { kind: "valid", account };
+  return { kind: "warning", account, warning: BANK_FORMAT_WARNING };
 }
 
 /** IFSC is validated only if the app has an IFSC field (it currently does not). */

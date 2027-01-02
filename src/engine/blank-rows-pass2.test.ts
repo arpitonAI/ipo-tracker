@@ -134,10 +134,10 @@ describe("pass 2: short typed IDs are rejected, never silently blanked", () => {
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(ok.rows[0]!.maskedDemat).toBe("DP-XXXX0414");
   });
-  it("rejects a 1-3 character bank account number", () => {
+  it("Pass 3 G: a 1-3 character bank entry is not silently blanked; it is kept (after the form's confirmation)", () => {
     const res = normaliseBankFormRows([{ id: "BK-1", bankName: "HDFC Bank", account: "12", maskedAccount: "" }]);
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error).toMatch(/9 to 18 digits/);
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.rows[0]!.maskedAccount).toBe("XXXX12");
   });
   it("still drops untouched blank rows", () => {
     const res = normaliseDematFormRows([
@@ -222,13 +222,13 @@ describe("pass 2: investor search covers every real bank and Demat row", () => {
 });
 
 describe("pass 2: default / primary consistency", () => {
-  it("removing a blank first row keeps the default on the surviving default row and aligns isPrimary", () => {
+  it("Pass 3 H: a blank first row is kept as unverified; the default stays on the real default row and isPrimary aligns", () => {
     const inv = investor({
       demats: [blankDemat("DM-0"), { id: "DM-1", broker: "Zerodha", maskedDemat: "DP-XXXX0414", isPrimary: false }, { id: "DM-2", broker: "Upstox", maskedDemat: "DP-XXXX7777", isPrimary: true }],
       defaultDematId: "DM-2",
     });
     repairBlankInvestorRows([inv], []);
-    expect(inv.demats.map((d) => d.id)).toEqual(["DM-1", "DM-2"]);
+    expect(inv.demats.map((d) => d.id)).toEqual(["DM-0", "DM-1", "DM-2"]);
     expect(inv.defaultDematId).toBe("DM-2");
     expect(inv.demats.filter((d) => d.isPrimary).map((d) => d.id)).toEqual(["DM-2"]);
   });
@@ -273,7 +273,8 @@ describe("pass 2: repair on every restore path", () => {
   }
   const repaired = (e: CapitalLedgerEngine) => {
     const a = e.investors.get("INV-A")!;
-    return a.demats.length === 1 && a.banks.length === 1 && a.defaultDematId === "DM-A1" && a.defaultBankId === "BK-A1";
+    // Pass 3 H: blank-looking rows are kept as unverified (never deleted on restore); defaults stay on real rows.
+    return a.demats.length === 2 && a.banks.length === 2 && a.defaultDematId === "DM-A1" && a.defaultBankId === "BK-A1" && a.demats.some((d) => d.id === "DM-A2") && a.banks.some((b) => b.id === "BK-A2");
   };
 
   it("local restore flow repairs blank rows", async () => {
@@ -342,7 +343,7 @@ describe("pass 2: repair on every restore path", () => {
     // Next normal save on device 1 exports repaired investors; restoring that export changes nothing more (idempotent).
     d1.investors.get("INV-A")!.fullName = "Advika Test";
     const pushed = d1.exportState();
-    expect(pushed.investors.find((i) => i.id === "INV-A")!.demats).toHaveLength(1);
+    expect(pushed.investors.find((i) => i.id === "INV-A")!.demats).toHaveLength(2);
     const again = new CapitalLedgerEngine();
     again.restoreState(pushed);
     expect(JSON.stringify(again.exportState())).toBe(JSON.stringify(pushed));
@@ -372,7 +373,7 @@ describe("pass 2: repair on every restore path", () => {
     const fp = (snap: EngineStateSnapshot, investors: InvestorAccount[]) =>
       computeAllotmentCacheFingerprint({ ipo: snap.ipos[0]!, investors, applications: snap.applications, panVault: new Map() });
     expect(fp(legacy, [...e.investors.values()])).toBe(fp(legacy, legacy.investors));
-    expect(e.investors.get("INV-A")!.demats).toHaveLength(1);
+    expect(e.investors.get("INV-A")!.demats).toHaveLength(2);
   });
 
   it("repair is deterministic: restoring twice yields identical state and keeps eventSeq", () => {

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { isValidPan, normalizePan } from "../engine/hash";
 import { checkPan, cleanPanInput } from "../engine/idFormats";
+import { panDisplayText } from "../engine/investorRows";
 import type {
   ApplicationRecord,
   InvestorAccount,
@@ -841,9 +842,11 @@ export const AllotmentCheckerSheet: React.FC<AllotmentCheckerSheetProps> = ({
                   maxLength={20}
                   autoCapitalize="characters"
                   aria-label={`PAN for ${inv.fullName}`}
-                  placeholder={inv.maskedPan || "ABCDE1234F"}
+                  placeholder={panDisplayText(inv.maskedPan) === "No PAN saved" ? "No PAN saved" : inv.maskedPan}
                   onChange={(e) => {
+                    // Pass 3 A: errors and warnings belong to the PAN that was checked; editing clears both.
                     setPanMismatchPending((prev) => ({ ...prev, [inv.id]: false }));
+                    setPanRowError((prev) => ({ ...prev, [inv.id]: "" }));
                     setPanDrafts((prev) => ({ ...prev, [inv.id]: cleanPanInput(e.target.value) }));
                   }}
                   style={{ marginTop: 4 }}

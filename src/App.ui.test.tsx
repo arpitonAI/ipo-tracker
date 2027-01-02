@@ -170,9 +170,13 @@ describe("investor form UI (real render / click)", () => {
     expect(screen.getByText("Add investor / entity", { selector: ".sheet-title" })).toBeTruthy();
     await user.clear(within(s).getByLabelText("Demat account 1 DP / client ID"));
     await user.type(within(s).getByLabelText("Bank account 1 number"), "7");
-    await user.click(within(s).getByRole("button", { name: /^(Save investor|Fix .*|Confirm the PAN.*)$/ }));
-    await user.click(within(s).getByRole("button", { name: "Fix Bank 1 account number before saving" }));
-    expect((await within(s).findAllByRole("alert")).map((e) => e.textContent).join(" ")).toMatch(/Bank account number must be 9 to 18 digits/);
+    // Pass 3 G: a short bank entry is a confirmable warning, not a hard error.
+    expect((await within(s).findAllByRole("alert")).map((e) => e.textContent).join(" ")).toMatch(/doesn't look like a typical Indian bank account number/);
+    await user.click(within(s).getByRole("button", { name: "Confirm the Bank 1 account warning to save" }));
+    expect(document.querySelector(".sheet-title")).not.toBeNull();
+    await user.click(within(s).getByRole("button", { name: "Confirm: save this account anyway" }));
+    await user.click(within(s).getByRole("button", { name: "Save investor" }));
+    await waitFor(() => expect(document.querySelector(".sheet-title")).toBeNull());
   });
 
   it("mini-cards label each Demat / bank row and the sole row offers Clear", async () => {

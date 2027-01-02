@@ -80,11 +80,11 @@ describe("item 16: bank account number", () => {
       expect(checkBankAccount(ok).kind, ok).toBe("valid");
     }
   });
-  it("rejects too short, too long, or non-digit account numbers", () => {
+  it("Pass 3 G: too short, too long, or non-digit account numbers give a confirmable warning, not a block", () => {
     for (const bad of ["12345678", "1234567890123456789", "12345678A", "12"]) {
-      expect(checkBankAccount(bad).kind, bad).toBe("invalid");
+      expect(checkBankAccount(bad).kind, bad).toBe("warning");
     }
-    expect(normaliseBankFormRows([{ id: "BK-1", bankName: "HDFC Bank", account: "12345678", maskedAccount: "" }]).ok).toBe(false);
+    expect(normaliseBankFormRows([{ id: "BK-1", bankName: "HDFC Bank", account: "12345678", maskedAccount: "" }]).ok).toBe(true);
     const saved = normaliseBankFormRows([{ id: "BK-1", bankName: "HDFC Bank", account: "", maskedAccount: "XXXX4102" }]);
     expect(saved.ok && saved.rows[0]!.maskedAccount).toBe("XXXX4102");
   });

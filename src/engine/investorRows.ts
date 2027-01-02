@@ -2,7 +2,7 @@
 // (e.g. tapping "Add Demat account") are never saved, counted, displayed, or used as defaults.
 import type { ApplicationRecord, BankAccount, DematAccount, InvestorAccount } from "./types";
 import { normalizePan, PAN_REGEX, sha256HexSync } from "./hash";
-import { checkBankAccount, checkDematId, normaliseBankAccountInput, normaliseDematInput } from "./idFormats";
+import { checkDematId, normaliseBankAccountInput, normaliseDematInput } from "./idFormats";
 
 export const DEFAULT_BROKER_LABEL = "Primary Broker";
 export const DEFAULT_BANK_LABEL = "Primary Bank";
@@ -56,8 +56,25 @@ export function dematCountForDisplay(inv: Pick<InvestorAccount, "demats">): numb
 // Investor form rows
 // ---------------------------------------------------------------------------
 
-export type DematFormRow = { id: string; broker: string; demat: string; maskedDemat: string };
-export type BankFormRow = { id: string; bankName: string; account: string; maskedAccount: string };
+export type DematFormRow = {
+  id: string;
+  broker: string;
+  demat: string;
+  maskedDemat: string;
+  /**
+   * Pass 3 H: true when this row was loaded from a saved investor whose saved row looked blank
+   * (all-X mask + default/empty label). Such a row may be an old short ID that the old masking
+   * turned into all-X, so it is kept as an "unverified" row instead of being dropped on save.
+   */
+  savedUnverified?: boolean;
+};
+export type BankFormRow = {
+  id: string;
+  bankName: string;
+  account: string;
+  maskedAccount: string;
+  savedUnverified?: boolean;
+};
 
 /** Form Demat row is blank when nothing was typed and nothing real is saved on it. */
 export function isBlankDematFormRow(d: DematFormRow): boolean {
@@ -78,20 +95,39 @@ export type NormaliseResult<T> = { ok: true; rows: T[] } | { ok: false; error: s
 
 /**
  * Normalises Demat form rows for saving:
- * - drops blank rows (unless every row is blank: then keeps exactly one placeholder row so the
- *   investor keeps a valid default Demat; it is displayed as "0 Demat");
+ * - drops blank rows that were added in this editing session (unless every row is blank: then keeps
+ *   exactly one placeholder row so the investor keeps a valid default Demat; displayed as "0 Demat");
+ * - Pass 3 E: keeps a blank row whose id is referenced by an application (historical reference),
+ *   in its original position; it is never counted as a real account;
+ * - Pass 3 H: keeps a blank-looking row that was loaded from saved data (savedUnverified) unless the
+ *   user removed it from the form; it is never counted as a real account while truly empty;
  * - rejects the same Demat / client ID typed twice;
- * - rejects a typed Demat / BO ID that is not a valid NSDL (IN + 14 digits) or CDSL (16 digits) ID,
- *   and a typed bank account number that is not 9-18 digits (item 16; never silently blanked);
+ * - rejects a typed Demat / BO ID that is not a valid NSDL (IN + 14 digits) or CDSL (16 digits) ID;
  * - provisional isPrimary on the first kept row; saveInvestorForm() then calls
- *   finaliseInvestorAccounts() so isPrimary matches defaultDematId.
+ *   finaliseInvestorAccounts() so isPrimary matches defaultDematId and the default is a real row.
  *
- * Duplicate note: saved Demat / bank IDs keep only their last 4 characters, so duplicates can only be
- * detected between full IDs typed in the same form submission (see docs in blank-rows-pass2 audit).
+ * Duplicate note (item 14, deferred): saved Demat / bank IDs keep only their last 4 characters, so
+ * duplicates can only be detected between full IDs typed in the same form submission.
  */
-export function normaliseDematFormRows(rows: DematFormRow[]): NormaliseResult<DematAccount> {
-  const nonBlank = rows.filter((d) => !isBlankDematFormRow(d));
-  const kept = nonBlank.length > 0 ? nonBlank : rows.slice(0, 1);
+export type NormaliseOptions = { referencedIds?: ReadonlySet<string> };
+
+function keepBlankDematRow(d: DematFormRow, opts: NormaliseOptions): boolean {
+  return Boolean(d.savedUnverified) || Boolean(opts.referencedIds?.has(d.id));
+}
+function keepBlankBankRow(b: BankFormRow, opts: NormaliseOptions): boolean {
+  return Boolean(b.savedUnverified) || Boolean(opts.referencedIds?.has(b.id));
+}
+
+export function normaliseDematFormRows(rows: DematFormRow[], opts: NormaliseOptions = {}): NormaliseResult<DematAccount> {
+  const anyReal = rows.some((d) => !isBlankDematFormRow(d));
+  let kept: DematFormRow[];
+  if (anyReal) {
+    kept = rows.filter((d) => !isBlankDematFormRow(d) || keepBlankDematRow(d, opts));
+  } else {
+    // No real row: keep referenced / saved unverified blank rows; otherwise one placeholder.
+    const preserved = rows.filter((d) => isBlankDematFormRow(d) && keepBlankDematRow(d, opts));
+    kept = preserved.length > 0 ? preserved : rows.slice(0, 1);
+  }
   const seen = new Map<string, number>();
   for (let i = 0; i < kept.length; i++) {
     const typed = normId(normaliseDematInput(kept[i]!.demat));
@@ -125,12 +161,23 @@ export function normaliseDematFormRows(rows: DematFormRow[]): NormaliseResult<De
   return { ok: true, rows: out };
 }
 
-export function normaliseBankFormRows(rows: BankFormRow[]): NormaliseResult<BankAccount> {
-  const nonBlank = rows.filter((b) => !isBlankBankFormRow(b));
-  const kept = nonBlank.length > 0 ? nonBlank : rows.slice(0, 1);
+/**
+ * Normalises bank form rows for saving. Same keep rules as normaliseDematFormRows (Pass 3 E / H).
+ * Pass 3 G: a typed bank entry that is not 9-18 digits is saved (after the user's confirmation in
+ * the form), masked to its last 4 letters/digits; it is never rejected or silently blanked.
+ */
+export function normaliseBankFormRows(rows: BankFormRow[], opts: NormaliseOptions = {}): NormaliseResult<BankAccount> {
+  const anyReal = rows.some((b) => !isBlankBankFormRow(b));
+  let kept: BankFormRow[];
+  if (anyReal) {
+    kept = rows.filter((b) => !isBlankBankFormRow(b) || keepBlankBankRow(b, opts));
+  } else {
+    const preserved = rows.filter((b) => isBlankBankFormRow(b) && keepBlankBankRow(b, opts));
+    kept = preserved.length > 0 ? preserved : rows.slice(0, 1);
+  }
   const seen = new Map<string, number>();
   for (let i = 0; i < kept.length; i++) {
-    const typed = normaliseBankAccountInput(kept[i]!.account);
+    const typed = normaliseBankAccountInput(kept[i]!.account).toUpperCase();
     if (!typed) continue;
     const prev = seen.get(typed);
     if (prev !== undefined) {
@@ -138,20 +185,14 @@ export function normaliseBankFormRows(rows: BankFormRow[]): NormaliseResult<Bank
     }
     seen.set(typed, i);
   }
-  for (let i = 0; i < kept.length; i++) {
-    const typed = clean(kept[i]!.account);
-    if (typed) {
-      const check = checkBankAccount(typed);
-      if (check.kind === "invalid") return { ok: false, error: `Bank account ${i + 1}: ${check.error}` };
-    }
-  }
   const out = kept.map((b) => {
     const typed = clean(b.account);
     const alnum = normaliseBankAccountInput(typed);
+    const tail = alnum.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
     return {
       id: b.id,
       bankName: clean(b.bankName) || DEFAULT_BANK_LABEL,
-      maskedAccount: typed ? "XXXX" + alnum.slice(-4) : clean(b.maskedAccount) || BLANK_BANK_MASK,
+      maskedAccount: typed ? (tail ? "XXXX" + tail.slice(-4) : clean(b.maskedAccount) || BLANK_BANK_MASK) : clean(b.maskedAccount) || BLANK_BANK_MASK,
       asbaSupported: true,
       upiSupported: true,
     };
@@ -167,62 +208,65 @@ export function normaliseBankFormRows(rows: BankFormRow[]): NormaliseResult<Bank
 // ---------------------------------------------------------------------------
 
 /**
- * Drops saved blank Demat / bank rows from investors. Never drops:
- * - a row with real data,
- * - a row referenced by any application (dematId / bankId),
- * - the last remaining row of an investor.
- * Repoints defaultDematId / defaultBankId when the default row was dropped.
- * Returns the number of rows removed. Mutates the given investor objects.
+ * Pass 3 H - legacy data safety rule (replaces the Pass 1/2 "drop saved blank rows" repair).
+ *
+ * Rule:
+ * - A saved row whose mask is all-X (DP-XXXXXXXX / XXXXXXXX) and whose name is the default label
+ *   LOOKS blank, but it cannot be told apart from an older short ID (1-3 characters) that the old
+ *   masking turned into an all-X mask. Its origin is unknown.
+ * - Therefore restore / repair NEVER deletes such a row. It is kept as an "unverified" row, with its
+ *   id unchanged, so application references, defaults and account ids stay valid.
+ * - An unverified row is not counted or displayed as a real account while it is truly empty
+ *   (all-X mask and default/empty label). A row with any other saved data (a real broker / bank
+ *   name, a visible mask suffix, a legacy UPI handle) is real data and is counted as before.
+ * - The user can remove an unverified row deliberately in the investor form (unless an application
+ *   references it). Newly added blank rows in the form are still dropped on save.
+ * - Repair still aligns defaults / isPrimary (finaliseInvestorAccounts).
+ * Returns the number of rows removed, which is always 0 now. Kept for call-site compatibility.
  */
 export function repairBlankInvestorRows(
   investors: InvestorAccount[],
   applications: ReadonlyArray<Pick<ApplicationRecord, "investorId" | "dematId" | "bankId">>
 ): number {
-  let removed = 0;
   for (const inv of investors) {
     const usedDemats = new Set(applications.filter((a) => a.investorId === inv.id).map((a) => a.dematId));
     const usedBanks = new Set(applications.filter((a) => a.investorId === inv.id).map((a) => a.bankId));
-    if (Array.isArray(inv.demats) && inv.demats.length > 1) {
-      const kept = inv.demats.filter((d) => !isBlankSavedDemat(d) || usedDemats.has(d.id));
-      const next = kept.length > 0 ? kept : [inv.demats[0]!];
-      if (next.length < inv.demats.length) {
-        removed += inv.demats.length - next.length;
-        inv.demats = next;
-      }
-    }
-    if (Array.isArray(inv.banks) && inv.banks.length > 1) {
-      const kept = inv.banks.filter((b) => !isBlankSavedBank(b) || usedBanks.has(b.id));
-      const next = kept.length > 0 ? kept : [inv.banks[0]!];
-      if (next.length < inv.banks.length) {
-        removed += inv.banks.length - next.length;
-        inv.banks = next;
-      }
-    }
     finaliseInvestorAccounts(inv, { usedDemats, usedBanks });
   }
-  return removed;
+  return 0;
+}
+
+/** A saved blank-looking row (unknown origin): kept as unverified, never counted while truly empty. */
+export function isUnverifiedSavedDemat(d: Pick<DematAccount, "broker" | "maskedDemat">): boolean {
+  return isBlankSavedDemat(d);
+}
+export function isUnverifiedSavedBank(b: Pick<BankAccount, "bankName" | "maskedAccount">): boolean {
+  return isBlankSavedBank(b);
 }
 
 /**
  * Default / primary consistency (Pass 2, ChatGPT item A + item 8).
  * Invariant after this runs:
  * - defaultDematId / defaultBankId always point at an existing row of the investor;
- * - a default that points at a blank placeholder moves to the first real row when one exists
- *   (unless an application still uses that placeholder);
+ * - a default that points at a blank placeholder moves to the first real row when one exists,
+ *   even when an application still references that placeholder (Pass 3 E: the placeholder row and
+ *   its id are kept for the historical application, but future applications use the real account);
  * - isPrimary is true on exactly the default Demat row.
  * Idempotent. Returns true when anything changed.
  */
 export function finaliseInvestorAccounts(
   inv: Pick<InvestorAccount, "demats" | "banks" | "defaultDematId" | "defaultBankId">,
-  used: { usedDemats?: Set<string>; usedBanks?: Set<string> } = {}
+  _used: { usedDemats?: Set<string>; usedBanks?: Set<string> } = {}
 ): boolean {
+  // Pass 3 E: references no longer keep a blank placeholder as the default, so _used is not consulted.
+  void _used;
   let changed = false;
   if (Array.isArray(inv.demats) && inv.demats.length > 0) {
     const def = inv.demats.find((d) => d.id === inv.defaultDematId);
     let target = def;
     if (!def) {
       target = inv.demats.find((d) => !isBlankSavedDemat(d)) ?? inv.demats[0];
-    } else if (isBlankSavedDemat(def) && !used.usedDemats?.has(def.id)) {
+    } else if (isBlankSavedDemat(def)) {
       target = inv.demats.find((d) => !isBlankSavedDemat(d)) ?? def;
     }
     if (target && target.id !== inv.defaultDematId) {
@@ -242,7 +286,7 @@ export function finaliseInvestorAccounts(
     let target = def;
     if (!def) {
       target = inv.banks.find((b) => !isBlankSavedBank(b)) ?? inv.banks[0];
-    } else if (isBlankSavedBank(def) && !used.usedBanks?.has(def.id)) {
+    } else if (isBlankSavedBank(def)) {
       target = inv.banks.find((b) => !isBlankSavedBank(b)) ?? def;
     }
     if (target && target.id !== inv.defaultBankId) {
@@ -276,9 +320,24 @@ export function displayBanks(inv: Pick<InvestorAccount, "banks" | "defaultBankId
   return def ? [def, ...real.filter((b) => b !== def)] : real;
 }
 
+/** Broker name for display; the default label "Primary Broker" is replaced by a neutral "Demat". */
+export function dematBrokerDisplayName(d: Pick<DematAccount, "broker">): string {
+  return isDefaultLabel(d.broker, DEFAULT_BROKER_LABEL) ? "Demat" : clean(d.broker);
+}
+
+/**
+ * PAN for display. "XXXXXXXXXX" (and an empty mask) is the sentinel for "no PAN saved", never a real
+ * masked PAN, so it is shown as "No PAN saved". With revealIds=false a saved PAN shows "PAN masked".
+ */
+export function panDisplayText(maskedPan: unknown, revealIds = true): string {
+  const m = clean(maskedPan).toUpperCase();
+  if (m.length === 0 || /^X+$/.test(m)) return "No PAN saved";
+  return revealIds ? clean(maskedPan) : "PAN masked";
+}
+
 /** Human label for a Demat row: broker, plus masked ID only when it carries real characters. */
 export function dematDisplayLabel(d: Pick<DematAccount, "broker" | "maskedDemat">, revealIds: boolean): string {
-  const broker = clean(d.broker) || DEFAULT_BROKER_LABEL;
+  const broker = dematBrokerDisplayName(d);
   if (isBlankDematMask(d.maskedDemat)) return broker; // broker-only Demat: never show DP-XXXXXXXX
   return `${broker} ${revealIds ? d.maskedDemat : "DP-••••"}`;
 }
