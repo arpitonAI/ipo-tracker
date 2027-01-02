@@ -56,6 +56,7 @@ import {
   isBlankDematMask,
   isBlankSavedBank,
   snapshotBankDisplay,
+  savedIdDisplay,
   isBlankSavedDemat,
   normaliseBankFormRows,
   normaliseDematFormRows,
@@ -2732,7 +2733,7 @@ export default function App({ clock }: AppProps = {}) {
               value={overrideAmountRs}
               onChange={(e) => setOverrideAmountRs(e.target.value)}
             />
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+            <div className="settlement-bank-grid">
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600, display: "block", marginBottom: 4 }}>Bank date</label>
                 <input
@@ -4215,7 +4216,7 @@ export default function App({ clock }: AppProps = {}) {
                 </button>
               ))}
             </div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
               <label className="field-label" style={{ margin: 0 }}>
                 PAN (saved encrypted in your vault{investorForm.id ? "; leave blank to keep current" : ""})
               </label>
@@ -4336,11 +4337,14 @@ export default function App({ clock }: AppProps = {}) {
                     demats[i] = { ...d, broker: e.target.value };
                     setInvestorForm({ ...investorForm, demats });
                   }} />
-                  <input className="search-input" aria-label={`Demat account ${i + 1} DP / client ID`} placeholder={d.maskedDemat && !isBlankDematMask(d.maskedDemat) ? `Saved: ${d.maskedDemat} (type full ID to replace)` : "NSDL (IN+14 digits) or CDSL (16 digits)"} value={d.demat} onChange={(e) => {
+                  <input className="search-input" aria-describedby={d.maskedDemat && !isBlankDematMask(d.maskedDemat) ? `saved-help-demat-${i}` : undefined} aria-label={`Demat account ${i + 1} DP / client ID`} placeholder={d.maskedDemat && !isBlankDematMask(d.maskedDemat) ? savedIdDisplay(d.maskedDemat, "demat").placeholder : "NSDL (IN+14 digits) or CDSL (16 digits)"} value={d.demat} onChange={(e) => {
                     const demats = investorForm.demats.slice();
                     demats[i] = { ...d, demat: e.target.value };
                     setInvestorForm({ ...investorForm, demats });
                   }} />
+                  {d.maskedDemat && !isBlankDematMask(d.maskedDemat) && (
+                    <div id={`saved-help-demat-${i}`} className="field-helper">{savedIdDisplay(d.maskedDemat, "demat").helper}</div>
+                  )}
                   {(() => {
                     const dc = checkDematId(d.demat);
                     if (dc.kind === "invalid") return <div className="field-error" role="alert">{dc.error}</div>;
@@ -4390,11 +4394,14 @@ export default function App({ clock }: AppProps = {}) {
                     banks[i] = { ...b, bankName: e.target.value };
                     setInvestorForm({ ...investorForm, banks });
                   }} />
-                  <input className="search-input" aria-label={`Bank account ${i + 1} number`} placeholder={b.maskedAccount && !isBlankBankMask(b.maskedAccount) ? `Saved: ${b.maskedAccount} (type full number to replace)` : "Account number (optional, 9 to 18 digits)"} value={b.account} onChange={(e) => {
+                  <input className="search-input" aria-describedby={b.maskedAccount && !isBlankBankMask(b.maskedAccount) ? `saved-help-bank-${i}` : undefined} aria-label={`Bank account ${i + 1} number`} placeholder={b.maskedAccount && !isBlankBankMask(b.maskedAccount) ? savedIdDisplay(b.maskedAccount, "bank").placeholder : "Account number (optional, 9 to 18 digits)"} value={b.account} onChange={(e) => {
                     const banks = investorForm.banks.slice();
                     banks[i] = { ...b, account: e.target.value };
                     setInvestorForm({ ...investorForm, banks });
                   }} />
+                  {b.maskedAccount && !isBlankBankMask(b.maskedAccount) && (
+                    <div id={`saved-help-bank-${i}`} className="field-helper">{savedIdDisplay(b.maskedAccount, "bank").helper}</div>
+                  )}
                   {(() => {
                     const bc = checkBankAccount(b.account);
                     if (bc.kind !== "warning") return null;
@@ -4501,7 +4508,7 @@ export default function App({ clock }: AppProps = {}) {
               <label key={q} className="check-line">
                 <input type="checkbox" checked={ipoForm[q]} onChange={(e) => setIpoForm({ ...ipoForm, [q]: e.target.checked })} />
                 {q[0]!.toUpperCase() + q.slice(1)}
-                <input className="search-input" style={{ maxWidth: 110 }} value={q === "employee" ? ipoForm.employeeDiscRs : q === "shareholder" ? ipoForm.shareholderDiscRs : ipoForm.policyholderDiscRs} onChange={(e) => setIpoForm({ ...ipoForm, [q === "employee" ? "employeeDiscRs" : q === "shareholder" ? "shareholderDiscRs" : "policyholderDiscRs"]: e.target.value })} placeholder="Discount ₹" />
+                <input className="search-input quota-discount-input" value={q === "employee" ? ipoForm.employeeDiscRs : q === "shareholder" ? ipoForm.shareholderDiscRs : ipoForm.policyholderDiscRs} onChange={(e) => setIpoForm({ ...ipoForm, [q === "employee" ? "employeeDiscRs" : q === "shareholder" ? "shareholderDiscRs" : "policyholderDiscRs"]: e.target.value })} placeholder="Discount ₹" />
               </label>
             ))}
             {ipoFormError && <div className="inline-error" role="alert">{ipoFormError}</div>}

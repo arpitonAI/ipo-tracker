@@ -320,6 +320,22 @@ export function displayBanks(inv: Pick<InvestorAccount, "banks" | "defaultBankId
   return def ? [def, ...real.filter((b) => b !== def)] : real;
 }
 
+export function savedIdDisplay(masked: string, kind: "demat" | "bank"): { placeholder: string; helper: string } {
+  const v = clean(masked);
+  const instruction = kind === "demat"
+    ? "Type the full ID to replace"
+    : "Type the full number to replace";
+  const m = (kind === "demat" ? /^DP-XXXX([A-Za-z0-9]{4})$/.exec(v) : null) || /^XXXX([A-Za-z0-9]{1,4})$/.exec(v);
+  if (m) return { placeholder: "Saved ••••" + m[1], helper: instruction };
+  // Other masked legacy formats with a long X run are still shortened only if they are fully standard masks.
+  const long = /^(?:DP-)?X{5,}([0-9]{4})$/.exec(v);
+  if (long) return { placeholder: "Saved ••••" + long[1], helper: instruction };
+  return {
+    placeholder: kind === "demat" ? "Saved legacy Demat ID" : "Saved legacy account",
+    helper: "Saved: " + v + ". " + instruction + ".",
+  };
+}
+
 /** Broker name for display; the default label "Primary Broker" is replaced by a neutral "Demat". */
 export function dematBrokerDisplayName(d: Pick<DematAccount, "broker">): string {
   return isDefaultLabel(d.broker, DEFAULT_BROKER_LABEL) ? "Demat" : clean(d.broker);

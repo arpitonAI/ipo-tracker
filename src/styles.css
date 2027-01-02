@@ -996,3 +996,25 @@ body {
 @media (max-width: 380px) {
   .account-card .search-input { padding-left: 9px; padding-right: 9px; }
 }
+
+/* Mobile readability: short saved-ID placeholders, wrapping helpers, wider form fields. */
+.field-helper {
+  font-size: 12px;
+  line-height: 1.4;
+  color: #475569;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.account-card > .field-helper { margin-top: -5px; }
+.account-card-title { white-space: nowrap; }
+.account-card-head:has(.account-unverified) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; }
+.account-card-head .account-unverified { justify-self: start; white-space: normal; padding: 3px 6px; line-height: 1.25; }
+.account-card-head:has(.account-unverified) .row-remove { padding-left: 8px; padding-right: 8px; }
+.field-error, .field-warning, .field-hint, .sheet-panel .inline-error { overflow-wrap: anywhere; }
+.quota-discount-input { flex: 0 0 140px; width: 140px; min-width: 0; max-width: 60%; margin-left: auto; padding-left: 10px; padding-right: 10px; }
+.settlement-bank-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.settlement-bank-grid > div { min-width: 0; }
+@media (max-width: 420px) {
+  .settlement-bank-grid { grid-template-columns: minmax(0, 1fr); }
+}

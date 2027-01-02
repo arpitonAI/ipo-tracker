@@ -114,7 +114,12 @@ describe("pass 3 UI: placeholders, Corporate pill, PAN replacement, bank warning
     expect((within(s).getByLabelText("Bank account 1 name") as HTMLInputElement).value).toBe("");
     expect(within(s).getByRole("button", { name: "Corporate" })).toBeTruthy();
     expect((s.querySelector('input[aria-label="PAN"]') as HTMLInputElement).placeholder).toBe("ABCPE1234F");
-    expect((within(s).getByLabelText("Demat account 1 DP / client ID") as HTMLInputElement).placeholder).toBe("Saved: DP-XXXX5678 (type full ID to replace)");
+    const dematInput = within(s).getByLabelText("Demat account 1 DP / client ID") as HTMLInputElement;
+    expect(dematInput.placeholder).toBe("Saved ••••5678");
+    expect(document.getElementById(dematInput.getAttribute("aria-describedby")!)?.textContent).toBe("Type the full ID to replace");
+    const bankInput = within(s).getByLabelText("Bank account 1 number") as HTMLInputElement;
+    expect(bankInput.placeholder).toBe("Saved ••••9999");
+    expect(document.getElementById(bankInput.getAttribute("aria-describedby")!)?.textContent).toBe("Type the full number to replace");
   });
 
   it("Corporate + C-PAN saves without a mismatch warning", async () => {
@@ -253,12 +258,13 @@ describe("pass 3 UI: referenced blank row and legacy rows", () => {
     await seedRefs();
     const user = await start();
     const s = await openEdit(user, "Legacy Ui Test");
-    expect((within(s).getByLabelText("Bank account 2 number") as HTMLInputElement).placeholder).toMatch(/legacyui@okbank/);
+    expect((within(s).getByLabelText("Bank account 2 number") as HTMLInputElement).placeholder).toBe("Saved legacy account");
+    expect(document.getElementById(within(s).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).toMatch(/Saved: legacyui@okbank/);
     expect((within(s).getByLabelText("Demat account 2 broker") as HTMLInputElement).value).toBe("");
     await user.click(within(s).getByRole("button", { name: "Save investor" }));
     await waitFor(() => expect(document.querySelector(".sheet-title")).toBeNull());
     const s2 = await openEdit(user, "Legacy Ui Test");
-    expect((within(s2).getByLabelText("Bank account 2 number") as HTMLInputElement).placeholder).toMatch(/legacyui@okbank/);
+    expect(document.getElementById(within(s2).getByLabelText("Bank account 2 number").getAttribute("aria-describedby")!)?.textContent).toMatch(/Saved: legacyui@okbank/);
     expect(within(s2).getByText("Demat 2")).toBeTruthy();
     expect(within(s2).getByText("Unverified saved row · kept")).toBeTruthy();
   });
