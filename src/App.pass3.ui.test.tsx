@@ -276,7 +276,10 @@ describe("pass 3 UI: referenced blank row and legacy rows", () => {
 // Checker single-PAN save flow (real component render). The save handler calls the same shared
 // flow as App.handleSaveSinglePan.
 // ---------------------------------------------------------------------------
-function CheckerHarness({ onEngine }: { onEngine?: (e: CapitalLedgerEngine) => void }) {
+function CheckerHarness({ onEngine, persist }: {
+  onEngine?: (e: CapitalLedgerEngine) => void;
+  persist?: () => Promise<boolean>;
+}) {
   const engineRef = useRef<CapitalLedgerEngine | null>(null);
   if (!engineRef.current) {
     const e = new CapitalLedgerEngine();
@@ -300,7 +303,11 @@ function CheckerHarness({ onEngine }: { onEngine?: (e: CapitalLedgerEngine) => v
       engine,
       getCurrentSyncPassphrase: () => "SyntheticVault#2026",
       minPassphraseLength: MIN_PASSPHRASE_LENGTH,
-      onCommitLocalMutation: () => { force((n) => n + 1); return true; },
+      onCommitLocalMutation: () => {
+        force((n) => n + 1);
+        return persist ? persist() : true;
+      },
+      onRollback: () => force((n) => n + 1),
     });
   };
   return (
@@ -508,5 +515,43 @@ describe("pass 4: stale investor form error", () => {
     expect(within(s).queryByRole("button", { name: "Confirm: save this account anyway" })).toBeNull();
     await user.click(within(s).getByRole("button", { name: /Save investor|Fix Bank/ }));
     expect(document.querySelector(".sheet-title")).not.toBeNull();
+  });
+});
+
+describe("pass 4b: checker UI after a failed single-PAN save", () => {
+  it("restores the checker row with the retry error visible after rollback, then saves on retry", async () => {
+    const user = userEvent.setup();
+    let engine!: CapitalLedgerEngine;
+    let fail!: (ok: boolean) => void;
+    let attempts = 0;
+    const persist = () => {
+      attempts += 1;
+      if (attempts === 1) return new Promise<boolean>((resolve) => { fail = resolve; });
+      return Promise.resolve(true);
+    };
+    render(<CheckerHarness onEngine={(e) => { engine = e; }} persist={persist} />);
+    await user.click(await screen.findByRole("button", { name: /missing PAN/ }));
+    const input = await screen.findByLabelText("PAN for Newbie Test");
+    await user.type(input, "NNNPA0006N");
+    await user.click(within(input.closest(".pan-entry-row") as HTMLElement).getByRole("button", { name: "Save" }));
+
+    // The optimistic in-memory save removes the row while persistence is pending.
+    await waitFor(() => expect(screen.queryByLabelText("PAN for Newbie Test")).toBeNull());
+    expect(engine.panVault.has("INV-NEW")).toBe(true);
+
+    fail(false);
+    const restored = await screen.findByLabelText("PAN for Newbie Test") as HTMLInputElement;
+    const row = () => screen.getByLabelText("PAN for Newbie Test").closest(".pan-entry-row") as HTMLElement;
+    const error = await within(row()).findByText("Could not save the PAN on this device. Nothing was changed. Try again.");
+    expect(error.classList.contains("field-error")).toBe(true);
+    expect(restored.value).toBe("NNNPA0006N");
+    expect(engine.panVault.has("INV-NEW")).toBe(false);
+    expect(within(row()).getByRole("button", { name: "Save" })).toBeTruthy();
+
+    await user.click(within(row()).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByLabelText("PAN for Newbie Test")).toBeNull());
+    expect(attempts).toBe(2);
+    expect(engine.panVault.get("INV-NEW")).toBe("NNNPA0006N");
+    expect(screen.queryByText(/Could not save the PAN on this device/)).toBeNull();
   });
 });

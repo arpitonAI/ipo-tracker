@@ -3966,6 +3966,7 @@ export default function App({ clock }: AppProps = {}) {
       getCurrentSyncPassphrase: () => syncPassphraseRef.current,
       minPassphraseLength: MIN_PASSPHRASE_LENGTH,
       onCommitLocalMutation: () => commitLocalMutation(),
+      onRollback: () => refresh(),
       onSaved: () => notify("Saved PAN encrypted in vault"),
     });
   };

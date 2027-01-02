@@ -483,6 +483,7 @@ export async function runAppSaveSinglePanFlow(params: {
   /** Resolves true only when the encrypted local save succeeded. */
   onCommitLocalMutation: () => Promise<boolean> | boolean;
   onSaved?: () => void;
+  onRollback?: () => void;
 }): Promise<void> {
   const { investorId, opts, engine, minPassphraseLength } = params;
   const target = engine.investors.get(investorId);
@@ -522,6 +523,7 @@ export async function runAppSaveSinglePanFlow(params: {
       if (before.vaultPan === undefined) engine.removeInvestorPan(investorId);
       else engine.panVault.set(investorId, before.vaultPan);
     }
+    params.onRollback?.();
     throw new Error("Could not save the PAN on this device. Nothing was changed. Try again.");
   }
   params.onSaved?.();
